@@ -306,6 +306,21 @@ def _measure_signal_offset(iq_path, signal_bw_hz=120_000, rate=SDR_RATE):
     # MAX over the normalized slices, not the mean: only the slices
     # near culmination carry the downlink (see docstring).
     avg = np.max(norm, axis=0)
+    
+    # SITE-SPECIFIC FIX: This site has a persistent ~11 kHz carrier around
+    # 137.905 MHz (Region-1 land mobile) that sits ~7-9 kHz away from the true
+    # Meteor LRPT downlink (~137.896-137.900 MHz). With the station's 60 kHz
+    # offset tune (dongle at 137.9725 MHz for a 137.9125 MHz target), the carrier
+    # lands at ~-67.8 kHz in the baseband, INSIDE the ~72 kHz wide LRPT signal.
+    # It dominates the power search and skews the centroid. Mask it out:
+    # zero a narrow +/-1 kHz notch around -67800 Hz to exclude it without
+    # damaging the LRPT plateau (which extends -77..-73 kHz).
+    local_carrier_hz = -67800  # baseband offset of the 137.905 MHz carrier
+    notch_bins = int(1000 / bin_hz)  # +/-1 kHz notch
+    carrier_bin = n_fft // 2 + int(local_carrier_hz / bin_hz)
+    lo_notch = max(0, carrier_bin - notch_bins)
+    hi_notch = min(len(avg), carrier_bin + notch_bins + 1)
+    avg[lo_notch:hi_notch] = 0.0
     # Noise reference: the POSITIVE-frequency half. The satellite is
     # always on the negative side (offset tuning), so the positive half
     # is receiver noise (the +SDR_OFFSET_HZ DC spike is a few bins and

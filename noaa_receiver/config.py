@@ -62,19 +62,21 @@ UTC_OFFSET = 2  # Germany UTC+2
 # decommissioned Jun-Aug 2025 (NOAA-15 last, 2025-08-19) - APT and DSB
 # transmitters are off for good, so passes would be dead spectrum.
 # ISS: ARISS SSTV (Robot 36) on 437.550 MHz during active events
-# Meteor-M 2-3/2-4: Russian weather satellites, LRPT digital downlink
-# (137.9125 MHz family per SatNOGS; M2-3 was wrongly tracked at
-# 137.1 — ~800 kHz below its LRPT, so every M2-3 recording tuned dead
-# spectrum. A tune anywhere in 137.86-137.96 captures the LRPT band:
-# the recording spans +/-480 kHz and the decode measures the actual
-# signal position). Decoded from the raw IQ with SatDump (meteor_m2-x_lrpt,
-# see decode.py) - the FM-demod audio cannot. Both Meteor LRPT transmitters have been
-# dark in every pass received so far (verified 2026-10-10: no satellite
-# signal in any Meteor IQ recording, just local land-mobile carriers).
+# Meteor-M 2-3/2-4: Russian weather satellites, LRPT digital downlink.
+# SatNOGS lists 137.9125 MHz, but the actual downlink is ~137.896-137.900 MHz
+# (137.9000 alternate channel entry); the station previously tuned to 137.9125,
+# placing the true signal at ~-72-76 kHz in baseband (outside the expected
+# -60 kHz). A tune anywhere in 137.86-137.96 MHz captures the LRPT band:
+# the recording spans +/-480 kHz and the decode measures the actual signal
+# position. Decoded from the raw IQ with SatDump (meteor_m2-x_lrpt) -
+# the FM-demod audio cannot. NOTE: a local land-mobile carrier at
+# ~137.905 MHz (20-40x noise floor) sits inside the LRPT band and must be
+# notched out in decode._measure_signal_offset to avoid skewing the
+# centroid measurement (see decode.py).
 TRACKED_SATS = {
     25544: ("ISS (Zarya)", 437550000),
-    57166: ("Meteor-M 2-3", 137912500),
-    59051: ("Meteor-M 2-4", 137912500),
+    57166: ("Meteor-M 2-3", 137900000),  # actual downlink ~137.896-137.900 MHz
+    59051: ("Meteor-M 2-4", 137900000),  # actual downlink ~137.896-137.900 MHz
 }
 
 
@@ -83,7 +85,7 @@ TRACKED_SATS = {
 # Meteor LRPT is a digital mode the FM-demod audio cannot carry — decoding
 # (SatDump) needs the baseband. SSTV passes stay audio-only.
 IQ_RECORD_FREQS = {
-    137912500,    # Meteor-M 2-3 / 2-4 LRPT
+    137900000,    # Meteor-M 2-3 / 2-4 LRPT
 }
 
 # Manual raw-IQ recording (dashboard Record button, see radio.py):
