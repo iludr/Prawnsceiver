@@ -86,6 +86,27 @@ assert d["mmsi"] == 230985000 and d["name"] == "AILA", d
 assert d["callsign"] == "OJMM" and d["cls"] == "A", d
 print("7. real type 5 parse:", d["name"], d["callsign"], d["mmsi"])
 
+# --- 7b. safety text messages: type 14 broadcast + type 12 addressed ---
+def sixbit_enc(text):
+    out = []
+    for ch in text:
+        v = ord(ch)
+        v = v - 32 if 32 <= v < 96 else 0   # AIS 6-bit table: 32..95 -> 0..63
+        out += [(v >> i) & 1 for i in range(5, -1, -1)]
+    return out
+
+def bits_of(val, n):
+    return [(val >> i) & 1 for i in range(n - 1, -1, -1)]
+
+p14 = bits_of(14, 6) + bits_of(0, 2) + bits_of(230111000, 30) + sixbit_enc("SECURITE")
+d14 = ais.parse_payload(p14)
+assert d14["msg"] == 14 and d14["cls"] == "TXT" and d14["text"] == "SECURITE", d14
+p12 = bits_of(12, 6) + bits_of(0, 2) + bits_of(230222000, 30) + bits_of(0, 2) \
+    + bits_of(230333000, 30) + bits_of(0, 1) + bits_of(0, 1) + sixbit_enc("PAN PAN")  # spare bit: text at 72
+d12 = ais.parse_payload(p12)
+assert d12["msg"] == 12 and d12["dest"] == 230333000 and d12["text"] == "PAN PAN", d12
+print("7b. type 12/14 safety text parse: ok (%r, dest %s)" % (d14["text"], d12["dest"]))
+
 # --- 8. end-to-end synthetic RF through the PRODUCTION block chain ---
 rng = np.random.default_rng(7)
 signal = ais.gmsk_modulate(ais.build_frame_bits(p) + [0] * 80)

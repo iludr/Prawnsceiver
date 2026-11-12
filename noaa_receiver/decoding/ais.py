@@ -322,6 +322,17 @@ def parse_payload(p):
         sog = u(p, 79, 6)
         d["sog"] = None if sog == 63 else sog
         d["cog"] = u(p, 85, 9)
+    elif msg == 12:   # Addressed safety-related text (up to 936 bits)
+        if len(p) < 72:
+            return None
+        d["cls"] = "TXT"
+        d["dest"] = u(p, 40, 30) or None
+        d["text"] = sixbit(p, 72, (len(p) - 72) // 6)
+    elif msg == 14:   # Safety-related broadcast text (up to 1008 bits)
+        if len(p) < 38:
+            return None
+        d["cls"] = "TXT"
+        d["text"] = sixbit(p, 38, (len(p) - 38) // 6)
     else:
         return None
     return d
