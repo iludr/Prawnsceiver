@@ -752,6 +752,11 @@ def _decode_sstv(wav_path, output_png):
         return False, None, 'sstv decoder not installed (pip install sstv)'
     try:
         images = sstv.decode_from_wav(wav_path)
+        if not images:
+            # VIS header damaged (weak pass): force the ISS ARISS mode
+            # (Robot 36) and skip header parsing
+            images = sstv.decode_from_wav(wav_path, mode=sstv.Mode.ROBOT_36,
+                                          header=False)
     except Exception as e:
         return False, None, f'SSTV decode error: {e}'
     if not images:
