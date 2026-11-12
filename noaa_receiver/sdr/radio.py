@@ -712,7 +712,7 @@ _ROLE_DEFS = {
     'pocsag': ('📟', 'POCSAG paging (466.0 MHz)'),
     'adsb': ('✈️', 'ADS-B (1090 MHz)'),
     'ism': ('🌡', 'ISM sensors (433.92 MHz)'),
-    'acars': ('🛩', 'ACARS aircraft messages (131.550 MHz)'),
+    'acars': ('🛩', 'ACARS aircraft messages (136.900 MHz)'),
     'dab': ('📻', 'DAB+ broadcast radio (band III)'),
 }
 
@@ -824,7 +824,7 @@ def set_dongle_ism(did, on):
 
 
 def set_dongle_acars(did, on):
-    """Dedicate this dongle to the ACARS aircraft datalink (131.550 MHz,
+    """Dedicate this dongle to the ACARS aircraft datalink (136.900 MHz,
     2400 bps MSK downlink messages — see decoding/acars.py) and back —
     see _set_dongle_role."""
     return _set_dongle_role(did, 'acars', on)
@@ -1303,10 +1303,10 @@ def load_dongles():
             state.log_console(f"Dongle {did} restored to ISM (433.92 MHz sensors)"
                               + " - persisted role")
         elif was_acars:
-            # and the ACARS role: the receiver resumes on 131.550 MHz,
+            # and the ACARS role: the receiver resumes on 136.900 MHz,
             # decoding aircraft datalink messages (see decoding/acars.py)
             # — the flag itself was restored with the settings above
-            state.log_console(f"Dongle {did} restored to ACARS (131.550 MHz"
+            state.log_console(f"Dongle {did} restored to ACARS (136.900 MHz"
                               " aircraft messages) - persisted role")
         elif was_dab:
             # and the DAB+ role: the receiver resumes on the persisted

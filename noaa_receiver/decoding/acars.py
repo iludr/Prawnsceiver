@@ -1,7 +1,7 @@
 """ACARS (Aircraft Communications Addressing and Reporting System) —
 a dongle role like ISM/POCSAG.
 
-A dongle in the ACARS role parks on config.ACARS_CENTER_HZ (131.550 MHz,
+A dongle in the ACARS role parks on config.ACARS_CENTER_HZ (136.900 MHz,
 the primary VHF ACARS channel worldwide) and decodes the 2400 bps MSK
 downlink messages aircraft send on the airband.
 
@@ -404,7 +404,7 @@ def acars_capture_thread(did):
     """rtl_tcp/rtl_sdr connection + ACARS decoding for a dongle switched
     to the ACARS role. Mirrors the ISM capture thread's connection
     lifecycle (handshake, gain, reconnect with backoff, role handover);
-    the IQ stream is AM-envelope/MSK-demodulated on 131.550 MHz and
+    the IQ stream is AM-envelope/MSK-demodulated on 136.900 MHz and
     every CRC-valid message decoded (see AcarsDecoder)."""
     from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db,
                              push_wf_row, live_audio_demod,
@@ -477,7 +477,7 @@ def acars_capture_thread(did):
             # separate DSP state for the waterfall rows: the decoder's
             # state carries the demod's shift/LP phase continuity
             from ..sdr.dsp import new_state as _ns, iq_to_complex as _i2c, \
-                frequency_shift as _fs
+                frequency_shift as _fs, dc_remove as _dc
             wf_st = _ns()
             dst = _ns()   # dsp chain state for the live-audio demod
             while True:
@@ -490,10 +490,12 @@ def acars_capture_thread(did):
                     break
                 entry["last_data"] = time.time()
                 now = time.time()
-                # waterfall + signal for the dongle card
-                c = _i2c(raw)
+                # waterfall + signal for the dongle card; cancel the LO/DC
+                # spike (at 0 Hz) before the offset shift, like every other
+                # role — otherwise it shows in the card waterfall
+                c = _dc(_i2c(raw), wf_st)
                 # Live audio for the 🔊 Listen button: AM on the airband
-                # (131.55 MHz is inside AIRBAND) — skipped unless
+                # (136.90 MHz is inside AIRBAND) — skipped unless
                 # someone is listening
                 audio = live_audio_demod(entry, did, c, ACARS_CENTER_HZ, dst,
                                          only_if_listeners=True)

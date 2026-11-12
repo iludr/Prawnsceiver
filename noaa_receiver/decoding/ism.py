@@ -495,7 +495,7 @@ def ism_capture_thread(did):
             # separate DSP state for the waterfall rows: the decoder's
             # state carries the demod's shift/LP phase continuity
             from ..sdr.dsp import new_state as _ns, iq_to_complex as _i2c, \
-                frequency_shift as _fs
+                frequency_shift as _fs, dc_remove as _dc
             wf_st = _ns()
             dst = _ns()   # dsp chain state for the live-audio demod
             while True:
@@ -508,8 +508,10 @@ def ism_capture_thread(did):
                     break
                 entry["last_data"] = time.time()
                 now = time.time()
-                # waterfall + signal for the dongle card
-                c = _i2c(raw)
+                # waterfall + signal for the dongle card; cancel the LO/DC
+                # spike (at 0 Hz) before the offset shift, like every other
+                # role — otherwise it shows in the card waterfall
+                c = _dc(_i2c(raw), wf_st)
                 # Live audio for the 🔊 Listen button: mode-dispatched
                 # demod of the batch center (the ISM signal sits at the
                 # tuner center = batch DC here; the SDR_OFFSET shift for

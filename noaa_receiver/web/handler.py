@@ -1444,7 +1444,7 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path.split('?')[0] == '/acars_dongle':
             # Switch one dongle between satellite tracking and the ACARS
             # aircraft-datalink role: /acars_dongle?d=<id>&on=1 parks it
-            # on 131.550 MHz and decodes the 2400 bps MSK messages.
+            # on 136.900 MHz and decodes the 2400 bps MSK messages.
             query = self._query()
             dev = (query.get('d') or [''])[0]
             on = (query.get('on') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')

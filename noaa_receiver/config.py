@@ -166,9 +166,12 @@ RECORD_ISS = True
 ISM_CENTER_HZ = 433_920_000
 
 # ACARS aircraft datalink (see decoding/acars.py): a dongle in the ACARS
-# role parks here — the primary VHF ACARS channel worldwide — and decodes
-# the 2400 bps MSK downlink messages (acarsdec-compatible framing).
-ACARS_CENTER_HZ = 131_550_000
+# role parks here and decodes the 2400 bps MSK downlink messages
+# (acarsdec-compatible framing). 131.550 MHz is the primary channel
+# worldwide; in Europe 131.725 MHz is the primary and 131.525 / 136.750 /
+# 136.900 / 131.850 MHz are secondary ("new European") channels — we
+# park on 136.900 MHz, the one heard locally.
+ACARS_CENTER_HZ = 136_900_000
 # Rolling decoded-message log (acars_messages table), trimmed by ts
 ACARS_LOG_KEEP_HOURS = 72
 

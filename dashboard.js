@@ -1611,7 +1611,7 @@
                     // 137.0-138.0 MHz downlink band), the APRS dongle on
                     // 144.8 MHz (145.825 with the ISS checkbox set) —
                     // none follow the shared satellite tune
-                    b.centerMHz = d.ais ? 162.0 : (d.orbcomm ? 137.5 : (d.aprs ? (d.aprs_lasar ? 436.925 : (d.aprs_iss ? 145.825 : 144.8)) : (d.pocsag ? 466.0 : (d.adsb ? 1090.0 : (d.acars ? 131.55 : (d.ism ? 433.92 : ((d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined)
+                    b.centerMHz = d.ais ? 162.0 : (d.orbcomm ? 137.5 : (d.aprs ? (d.aprs_lasar ? 436.925 : (d.aprs_iss ? 145.825 : 144.8)) : (d.pocsag ? 466.0 : (d.adsb ? 1090.0 : (d.acars ? 136.90 : (d.ism ? 433.92 : ((d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined)
                         ? d.manual_frequency_mhz : (satModeFreqs[d.sat_mode || 'meteor'] || lastSharedMHz))))))));
                     updateDongleCard(d);
                 }
@@ -1662,7 +1662,7 @@
             const c = dongleCards[serial];
             if (!c || !c.lastD) return null;
             if (c.lastD.ism) return 433.92;   // ISM dongle is parked on 433.92 MHz
-            if (c.lastD.acars) return 131.55;   // ACARS dongle is parked on 131.55 MHz
+            if (c.lastD.acars) return 136.90;   // ACARS dongle is parked on 136.90 MHz
             if (c.lastD.dab) return c.lastD.dab_freq_mhz || 178.352;   // DAB+ dongle is parked on its block's RF frequency
             if (c.lastD.ais) return 162.0;   // AIS dongle never follows the shared tune
             if (c.lastD.orbcomm) return 137.5;   // Orbcomm dongle is parked on the band center
@@ -2239,7 +2239,7 @@
                 ['pocsag',  '📟 POCSAG — paging'],
                 ['ism',     '🌡 ISM — 433 MHz sensors'],
                 ['adsb',    '✈️ ADS-B — aircraft'],
-                ['acars',   '🛩 ACARS — 131.55 MHz messages'],
+                ['acars',   '🛩 ACARS — 136.90 MHz messages'],
                 ['dab',     '📻 DAB+ — broadcast radio'],
             ];
             for (const [rv, rt] of ROLE_OPTS) {
@@ -2263,7 +2263,7 @@
                 pocsag: '📟 Switching this dongle to POCSAG — paging channels decoded live',
                 ism: '🌡 Switching this dongle to ISM — 433 MHz sensor telemetry decoded live',
                 adsb: '✈️ Switching this dongle to ADS-B — aircraft on 1090 MHz decoded live',
-                acars: '🛩 Switching this dongle to ACARS — aircraft messages on 131.550 MHz decoded live',
+                acars: '🛩 Switching this dongle to ACARS — aircraft messages on 136.900 MHz decoded live',
                 dab: '📻 Switching this dongle to DAB+ — broadcast radio decoded live',
             };
             roleSel.addEventListener('change', () => {

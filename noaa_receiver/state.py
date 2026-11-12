@@ -231,7 +231,7 @@ ism_sensors = {}
 ism_packets = deque(maxlen=100)
 
 # ACARS aircraft datalink (see noaa_receiver/decoding/acars.py): a dongle
-# in the ACARS role tunes to config.ACARS_CENTER_HZ (131.550 MHz) and
+# in the ACARS role tunes to config.ACARS_CENTER_HZ (136.900 MHz) and
 # decodes the 2400 bps MSK messages. acars_aircraft maps registration ->
 # latest message summary; acars_messages keeps the most recent decoded
 # messages for the page's live feed.
