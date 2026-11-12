@@ -2761,3 +2761,78 @@ next to the 72 kHz LRPT signal during Meteor image decoding. Verified
 on a synthetic recording: spike 30 dB below the tone after the shift,
 raw file on disk untouched. test_lrpt OOM-kills in this 12 GB env on the
 baseline tree too (pre-existing), so the targeted check above stands in.
+
+## 2026-11-11 ~20:50 — Nooelec NESDR SMArt v5 (SN 48263793) on krabstral: dead
+
+- Symptom: prawntenna didn't recognize the V5. Root cause was NOT the
+  driver: fork librtlsdr (Blog V4/V4L strings, rtlsdr_set_bias_tee) was
+  active, DVB blacklisted, udev OK, and when the dongle enumerated,
+  rtl_tcp initialized the R820T and tuned it (137.68 MHz) fine.
+- Real causes, in order: (1) the small VIA 2109:3431 hub is bus-powered
+  (100 mA) — a 500 mA dongle on it fails with "Cannot enable"/error -71;
+  a powered hub fixed the V4L. (2) USB autosuspend was on
+  (usbcore.autosuspend=2, hubs runtime-suspended) — now disabled live +
+  in /boot/firmware/cmdline.txt (usbcore.autosuspend=-1) + udev rule
+  99-rtlsdr-no-autosuspend.rules (power/control=on for 0bda:2832/2838).
+- V5 kept dying with EPROTO -71 after ~90 s on marginal power and finally
+  stopped presenting a USB connect at all (zero dmesg events on powered
+  hub AND blue USB3 root ports) -> unit presumed dead, likely damaged by
+  the underpowered-hub attempts. Recommend RMA. V4L (00000001) on 1236
+  unaffected; prawnceiver still has 192.168.3.245:1234 configured
+  (connected: False) for a replacement dongle.
+
+## 2026-11-11 ~21:00 — Nooelec V5 (SN 48263793) online on krabstral:1234
+
+- Root cause of "not recognized": (a) bus-powered VIA hub can't power a
+  500 mA dongle — V5 moved to the powered hub; (b) USB autosuspend killed
+  it after ~90 s — disabled (usbcore.autosuspend=-1 in cmdline + udev
+  rule 99-rtlsdr-no-autosuspend.rules); (c) prawntenna passed the serial
+  as rtl_tcp -d, but the blog fork atoi()'s it -> "-d 00000001" opened
+  index 1 (the V5!) — patched device_selector() in
+  ~/prawntenna/server.py to pass the enumeration index (backup:
+  server.py.bak-v5fix).
+- Now: V4L 00000001 published on 1236, V5 48263793 on 1234, both streams
+  verified full-rate (RTL0), prawnceiver has both added and connected
+  (V5 = R820T, no bias tee; V4L = bias tee supported). Note: the station
+  DB was recreated empty at the 19:28 restart, so role flags (AIS etc.)
+  had to be re-assigned in the dashboard.
+
+## 2026-11-12 ~18:05 — Orbcomm mode reworked from the 2026-11-11 18:05 UTC capture
+
+- The sighunt analysis of Manual_137.7137MHz_20261111_180528 identified 4
+  Orbcomm downlink channels (137.4573/137.6647/137.7104/137.8054 MHz) as
+  ORBCOMM FM108 (sat id 0x26, NORAD 41187) and FM116 (0x2E, 41189), two
+  channels each; 7810 Fletcher-valid packets, 39 ephemeris. The old
+  demodulator decoded 0 packets on this recording: it sliced the sign of
+  the instantaneous frequency, but the real SDPSK signal has symmetric
+  +/-90 deg phase STEPS (instantaneous frequency ~0 within a symbol).
+- noaa_receiver/decoding/orbcomm.py now uses the validated chain from
+  fbieberly/ORBCOMM-receiver (realtime_decoder.py): 2.4 MHz -> 9600 Hz
+  (2 sps), RRC matched filter (alpha 0.4), Mueller-Mueller timing loop,
+  Costas carrier loop, differential-phase bits (+90 deg = 1). Plus a
+  per-channel residual-carrier tracker (spectral centroid of the 9600 Hz
+  hump, first estimate after 0.5 s then every 2 s — tracks the ~250 Hz
+  Doppler drift over a capture; a 4th-power line is NOT reliable, x^4
+  shows a modulation artifact at ~4.5 kHz).
+- Anchor is now the full 24-bit sync pattern 65 A8 F9 (was: 8-bit 0x65);
+  Sync byte 3 is the one-byte satellite id (was: bytes 6:8 — wrong).
+  SATELLITES registry maps 0x26/0x2E to FM108/FM116 + NORAD (verified
+  against CelesTrak within 5 km). Ephemeris time field counts UTC, not
+  GPS time: read as GPS it is 18 s (leap seconds) ahead = 112 km off
+  CelesTrak; parse_ephemeris now returns both gps_time and utc_time, plus
+  station-relative az/el (config LAT/LON). channel_label() maps a received
+  frequency to the nearest published downlink channel (ORBCOMM system
+  overview Table D.1, 137 MHz + n*2.5 kHz; e.g. 137.6647 -> ch 0x109 =
+  137.6625 MHz +2.2 kHz Doppler).
+- Verified on the recording through the production code path (chunked,
+  low RAM): syncs exactly 4800 bits apart, sat id 0x2E on 137.6647, 73-79
+  Fletcher-valid packets per 48 s on the strongest channel (the sighunt
+  analysis got 1875 by re-anchoring per sync). tests/test_orbcomm.py
+  extended (24-bit anchor orientations, UTC/az-el round-trip, registry,
+  channel label, end-to-end chain for BOTH the ramp and phase-step SDPSK
+  variants) — all pass. tools/iqband/orbcomm_decode.py now takes channels
+  from analysis.json emitters AND sparse_signals and refines each to the
+  spectral centroid of the recording (memmapped, 0.5 s chunks — a
+  whole-file load OOM-rebooted this 8 GB VM twice, see 2026-11-12 ~17:2x).
+- orbcomm.js shows satellite name, channel label and az/el. Message
+  (0x1A) payloads are user traffic and stay undecoded on purpose.

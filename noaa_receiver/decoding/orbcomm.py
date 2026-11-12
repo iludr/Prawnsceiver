@@ -10,31 +10,47 @@ energy above the per-bin noise floor, and every cluster becomes a
 dynamically tracked demodulation channel (created on appearance,
 dropped after ORBCOMM_CHANNEL_TIMEOUT_SECS of silence).
 
-Radio layer (parameters from Frank Bieberly's ORBCOMM-receiver, whose
-decoder is validated against real passes; framing cross-checked against
-patent US8750429B2 and the emitters.space downlink analysis):
+Radio layer (chain ported from Frank Bieberly's ORBCOMM-receiver,
+realtime_decoder.py, validated against real passes; framing cross-checked
+against arXiv:2503.02118 (OrbID), patent US8750429B2 and the
+emitters.space downlink analysis; confirmed on the station's own
+2026-11-11 18:05 UTC capture, Manual_137.7137MHz_20261111_180528):
 
-- SDPSK 4800 sym/s: a '1' advances the carrier phase by +90 deg over
-  the symbol, a '0' by -90 deg - which is continuous-phase 2-FSK at
-  +/-1200 Hz (modulation index 0.5), so the same frequency-slicing
-  discriminator the AIS chain uses recovers the bits: the sign of the
-  instantaneous frequency IS the differential phase, no NRZI.
+- SDPSK 4800 sym/s with symmetric +/-90 deg phase steps: a '1' is a
+  +90 deg step, a '0' a -90 deg step between neighbouring symbols, so
+  the demodulator is DIFFERENTIAL PHASE, not a frequency discriminator
+  (measured on the 2026-11-11 capture: the instantaneous frequency sits
+  near 0 within a symbol - the old sign-of-instantaneous-frequency slicer
+  decoded nothing on real signals). Chain per channel: mix to baseband,
+  two-stage low-pass + decimate 2.4 MHz -> 9600 Hz (2 samples/symbol),
+  root-raised-cosine matched filter (alpha 0.4, 17 taps), Mueller-Mueller
+  symbol-timing loop (5-tap sinc interpolator, 2nd-order loop), Costas
+  carrier loop, then bit = sign of the phase step.
 - The downlink is a CONTINUOUS 4800 bps stream while a satellite is
   up (not slot bursts like AIS): packets follow each other back-to-back
   on a fixed 96-bit grid, so the bit-grid phase is constant during a
   pass and locks after the first checksum-valid packet.
+- Sync packets start with the three bytes 65 A8 F9, followed by the
+  one-byte satellite id (byte 3), the downlink channel number, and a
+  little-endian frame counter (bytes 6..9); one Sync per minor frame
+  (4800 bits = 1 s). The 24-bit sync pattern is the demod anchor.
 - Packets: 12 bytes, the first byte is the type (0x65 Sync, 0x1A
   Message, 0x1B Uplink, 0x1C Downlink, 0x1D Network, 0x1E Fill, 0x22
   Orbital); the Ephemeris type 0x1F takes TWO grid slots (24 bytes) and
-  carries the satellite's own GPS position (ECEF, 20-bit fields) plus
-  GPS week / time-of-week - the live satellite position on the
-  dashboard is decoded from the satellite's telemetry itself.
+  carries the satellite's own position (ECEF, 20-bit fields) plus GPS
+  week / time-of-week - the live satellite position on the dashboard is
+  decoded from the satellite's telemetry itself. The time field counts
+  UTC, not GPS time (reading it as GPS time is 18 s ahead - the current
+  GPS-UTC leap offset - which put the decoded positions 112 km off
+  CelesTrak; read as UTC they match ORBCOMM FM108/FM116 within 5 km).
+  Message payloads are user traffic and private - only structure
+  (type, length) is surfaced, never content.
 - Checksum: Fletcher-16 over the whole packet (mod 256, sum2 trailing
   sum1); a good packet leaves both sums zero. This validates every
   packet before it is logged, like the AIS FCS residue.
 - Bit order: bytes are transmitted LSB-first on air (the header byte
   0x65 shows up as the bit pattern 10100110); both byte orders and both
-  frequency polarities are tried, whichever validates wins.
+  polarities are tried, whichever validates wins.
 
 Live data (mirrors the AIS dashboard section): per-channel stats and
 position in state.orbcomm_channels, the newest decoded packets in
@@ -55,15 +71,15 @@ from ..sdr.dsp import frequency_shift, sinc_taps
 from ..calibration import SDR_DONGLE_GAIN, correction_info, tuning_correction
 from ..config import (ORBCOMM_BAND_HZ, ORBCOMM_CENTER_HZ,
                       ORBCOMM_CHANNEL_TIMEOUT_SECS, ORBCOMM_LOG_KEEP_HOURS,
-                      ORBCOMM_SYMRATE,
+                      ORBCOMM_SYMRATE, LAT, LON,
                       FFT_SIZE, IQ_BLOCK, SDR_GAIN, SDR_OFFSET_HZ, SDR_RATE)
 
-# Demod rate: 2.4 MHz -> 48 kHz (50x), the same discriminator rate as
-# AIS - 10 samples per symbol at 4800 baud
-ORBCOMM_DEC = SDR_RATE // 48000
-ORBCOMM_FS = SDR_RATE // ORBCOMM_DEC
-SYM_SAMP = ORBCOMM_FS // ORBCOMM_SYMRATE
-assert SDR_RATE % 48000 == 0 and ORBCOMM_FS % ORBCOMM_SYMRATE == 0
+# Demod rate: 2.4 MHz -> 9600 Hz (250x, two stages 10x + 25x) = 2
+# samples per symbol at 4800 baud, as in the reference decoder (its
+# timing loop and Costas loop run at 2 sps)
+ORBCOMM_FS = 2 * ORBCOMM_SYMRATE
+SYM_SAMP = 2
+assert SDR_RATE % ORBCOMM_FS == 0
 _BLK_S = (IQ_BLOCK // 2) / SDR_RATE   # block duration, seconds
 ORBCOMM_WF_BLOCKS = max(8, round(4.27e-3 / _BLK_S))   # one row per ~4 ms
 # Rolling bit buffer per channel: ~0.9 s of stream. The grid scan
@@ -111,6 +127,64 @@ PACKET_TYPES = {
 }
 EPHEMERIS = 0x1F
 SYNC = 0x65
+# Sync packet layout (measured on the 2026-11-11 capture, matches the
+# OrbID paper's Figure 1): 65 A8 F9 | sat id (1 byte, index 3) | downlink
+# channel | frame counter (4 bytes LE, indices 6..9) | Fletcher (2 bytes)
+SYNC_PATTERN = bytes([0x65, 0xA8, 0xF9])
+SYNC_SAT_ID_IX = 3
+SYNC_FRAME_IX = 6
+
+# GPS-UTC leap seconds (18 since 2017-01-01, still 18 in 2026). The
+# ephemeris time field is labelled GPS week/tow but the satellites
+# broadcast UTC in it: read as GPS time the decoded positions were 18 s
+# (112 km at 7.17 km/s) off CelesTrak; read as UTC they match within 5 km.
+GPS_UTC_LEAP_SECONDS = 18
+
+# Known Orbcomm satellite ids (Sync byte 3) -> (name, NORAD catalog
+# number). Verified 2026-11-11 against CelesTrak: decoded positions of
+# 0x26 matched ORBCOMM FM108 (41187) and 0x2E ORBCOMM FM116 (41189)
+# within 4-5 km. Extend as more ids are seen.
+SATELLITES = {
+    0x26: ("ORBCOMM FM108", 41187),
+    0x2E: ("ORBCOMM FM116", 41189),
+}
+
+def sat_name(sat_id):
+    """sat id byte (int) -> (name, norad) or (None, None)."""
+    if sat_id is None:
+        return None, None
+    return SATELLITES.get(sat_id, (None, None))
+
+# Published Orbcomm downlink channelization (ORBCOMM system overview,
+# Table D.1 / emitters.space): channel number n (hex) -> 137 MHz + n *
+# 2.5 kHz. Used only to LABEL a detected carrier with its nominal
+# channel; satellites sit anywhere on the 2.5 kHz raster with Doppler.
+ORBCOMM_DOWNLINK_CHANNELS = {
+    0x050: 137.2000, 0x05A: 137.2250, 0x064: 137.2500, 0x073: 137.2875,
+    0x07D: 137.3125, 0x09F: 137.3975, 0x0B0: 137.4400, 0x0B8: 137.4600,
+    0x109: 137.6625, 0x10F: 137.6275, 0x113: 137.6875, 0x11B: 137.7075,
+    0x11D: 137.7125, 0x127: 137.7375, 0x140: 137.8000,
+}
+
+def channel_label(freq_hz):
+    """Nearest PUBLISHED downlink channel for a received frequency (the
+    satellites sit on the 2.5 kHz raster with up to ~+/-3 kHz Doppler at
+    137 MHz, so a carrier can round to a raster point that is not in the
+    published table - e.g. 137.6647 MHz is channel 0x109 = 137.6625 MHz
+    seen +2.2 kHz): {'channel': '0x109', 'nominal_mhz': 137.6625,
+    'offset_khz': 2.2}, or None when farther than +/-3 kHz from every
+    published channel."""
+    best = None
+    for n, mhz in ORBCOMM_DOWNLINK_CHANNELS.items():
+        nom = mhz * 1e6
+        d = freq_hz - nom
+        if best is None or abs(d) < abs(best[2]):
+            best = (n, mhz, d)
+    n, mhz, d = best
+    if abs(d) > 3000.0:
+        return None
+    return {"channel": f"0x{n:03X}", "nominal_mhz": mhz,
+            "offset_khz": round(d / 1e3, 1), "published": True}
 
 def _ecef_to_lla(x, y, z):
     """ECEF (m) -> (lat, lon, alt m); closed-form per EPSG 373-07-2 p.97
@@ -129,13 +203,50 @@ def _ecef_to_lla(x, y, z):
     alt = p / np.cos(lat) - v
     return float(np.degrees(lat)), float(np.degrees(lon)), float(alt)
 
+def _lla_to_ecef(lat_deg, lon_deg, alt_m):
+    """(lat, lon, alt) -> ECEF (m), WGS84. Inverse of _ecef_to_lla."""
+    lat = np.radians(lat_deg)
+    lon = np.radians(lon_deg)
+    a = 6378137.0
+    f = 1.0 / 298.257223563
+    e2 = 1.0 - (1.0 - f) ** 2
+    v = a / np.sqrt(1.0 - e2 * np.sin(lat) ** 2)
+    return ((v + alt_m) * np.cos(lat) * np.cos(lon),
+            (v + alt_m) * np.cos(lat) * np.sin(lon),
+            (v * (1.0 - e2) + alt_m) * np.sin(lat))
+
+
+def _az_el(x, y, z, lat_deg=LAT, lon_deg=LON, alt_m=0.0):
+    """Satellite ECEF -> (azimuth, elevation) in degrees as seen from the
+    station (config LAT/LON)."""
+    sx, sy, sz = _lla_to_ecef(lat_deg, lon_deg, alt_m)
+    dx, dy, dz = x - sx, y - sy, z - sz
+    lat = np.radians(lat_deg)
+    lon = np.radians(lon_deg)
+    # ECEF -> ENU rotation
+    e = -np.sin(lon) * dx + np.cos(lon) * dy
+    n = -np.sin(lat) * np.cos(lon) * dx - np.sin(lat) * np.sin(lon) * dy \
+        + np.cos(lat) * dz
+    u = np.cos(lat) * np.cos(lon) * dx + np.cos(lat) * np.sin(lon) * dy \
+        + np.sin(lat) * dz
+    horiz = np.hypot(e, n)
+    return float(np.degrees(np.arctan2(e, n)) % 360.0), \
+        float(np.degrees(np.arctan2(u, horiz)))
+
+
 def parse_ephemeris(data):
-    """Satellite position + GPS time from a 24-byte Ephemeris packet.
+    """Satellite position + time + station-relative az/el from a 24-byte
+    Ephemeris packet.
 
     Field layout per ORBCOMM-receiver (validated against live
     satellites): payload is packet bytes 2..21 in REVERSE order; the
     20-bit ECEF components are 5-hex-char fields with per-nibble
     reversal, scaled +/- max_r_sat around zero.
+
+    The week/tow field counts UTC, not GPS time (see GPS_UTC_LEAP_SECONDS):
+    gps_time is the raw field read as GPS time, utc_time subtracts the
+    leap offset - utc_time is the one that matches CelesTrak TLE
+    positions (verified 2026-11-11: within 5 km, vs 112 km as GPS time).
     """
     if len(data) < 22:
         return None
@@ -160,24 +271,33 @@ def parse_ephemeris(data):
         z = ecef(payload[25:30])
         lat, lon, alt = _ecef_to_lla(x, y, z)
         gps = datetime(1980, 1, 6) + timedelta(weeks=week, seconds=tow)
+        utc = gps - timedelta(seconds=GPS_UTC_LEAP_SECONDS)
+        az, el = _az_el(x, y, z)
     except (ValueError, ZeroDivisionError):
         return None
+    sid = data[1] if len(data) > 1 else None
+    name, norad = sat_name(sid)
     return {"lat": round(lat, 5), "lon": round(lon, 5), "alt": round(alt),
-            "gps_time": gps.strftime("%Y-%m-%d %H:%M:%S"), "gps_week": week}
+            "gps_time": gps.strftime("%Y-%m-%d %H:%M:%S"),
+            "utc_time": utc.strftime("%Y-%m-%d %H:%M:%S"),
+            "gps_week": week, "az": round(az, 1), "el": round(el, 1),
+            "sat_id": f"{sid:02x}" if sid is not None else None,
+            "sat_name": name, "norad": norad}
 
 # ---------- bit-level framing ----------
 
-# The Sync header byte 0x65 as it appears on air, in all four
-# orientations: (pattern, lsb-first bytes, inverted frequency).
-# LSB-first + non-inverted is the live-satellite case per
-# ORBCOMM-receiver, the others are kept because a wrong assumption
+# The Sync packet's first three bytes 65 A8 F9 as they appear on air, in
+# all four orientations: (pattern, lsb-first bytes, inverted polarity).
+# LSB-first + non-inverted is the live-satellite case (measured on the
+# 2026-11-11 capture); the others are kept because a wrong assumption
 # costs nothing (the checksum rejects false anchors).
-_H = (0, 1, 1, 0, 0, 1, 0, 1)   # 0x65, MSB-first
+_H = tuple((b >> i) & 1 for b in SYNC_PATTERN for i in range(7, -1, -1))
+_H_LSB = tuple(b for byte in range(3) for b in reversed(_H[byte * 8:byte * 8 + 8]))
 _HEADER_CANDIDATES = (
     (_H, False, False),
-    (tuple(reversed(_H)), True, False),
+    (_H_LSB, True, False),
     (tuple(1 - b for b in _H), False, True),
-    (tuple(1 - b for b in reversed(_H)), True, True),
+    (tuple(1 - b for b in _H_LSB), True, True),
 )
 # Pre-converted +/-1 match vectors for _find_anchor's correlations
 # (it runs up to 10 phases x 4 candidates per channel per batch -
@@ -237,7 +357,7 @@ def _find_anchor(bits, from_ix=0):
     seg = bits[from_ix:]
     x = np.asarray(seg, dtype=np.int8) * 2 - 1
     for f, rev, pol in _HEADER_MATCHERS:
-        corr = np.correlate(x, f, mode="valid") == 8
+        corr = np.correlate(x, f, mode="valid") == len(f)
         for ix in np.flatnonzero(corr):
             data = _try_packet(bits, int(ix) + from_ix, rev, pol,
                                header=SYNC)
@@ -247,14 +367,54 @@ def _find_anchor(bits, from_ix=0):
 
 # ---------- per-channel demod state ----------
 
-# 610 taps at 2.4 MHz: -3 dB ~6 kHz, stopband by ~14 kHz. SDPSK at
-# 4800 baud occupies +/-4 kHz (Carson); the neighboring Orbcomm
-# channel (>=25 kHz away) and the offset-tuned DC spike (60 kHz)
-# stay outside.
-_ORB_TAPS = sinc_taps(8000, 610)
-# polyphase form used by _demod_channel_batch (see there): complex64 so
-# the window dot product stays in the input's dtype
-_ORB_TAPS_C = _ORB_TAPS.astype(np.complex64)
+# Channel filter chain (reference decoder's plan, two decimation
+# stages so the FIRs stay cheap): 2.4 MHz -> 240 kHz -> 9600 Hz, then
+# the RRC matched filter at 2 samples/symbol. SDPSK at 4800 baud with
+# RRC alpha 0.4 occupies +/-3.4 kHz; the neighboring Orbcomm channel
+# (>=25 kHz away) and the offset-tuned DC spike (60 kHz) stay outside.
+_T1 = sinc_taps(60000, 61)                          # 2.4 MHz stage, dec 10
+_T1_C = _T1.astype(np.complex64)
+_T2 = sinc_taps(4500, 501, fs=240000)               # 240 kHz stage, dec 25
+_T2_C = _T2.astype(np.complex64)
+_DEC1, _DEC2 = 10, 25
+_FS_MID = SDR_RATE // _DEC1                          # 240 kHz
+
+
+def _rrc_taps(num_taps, alpha, sps):
+    """Root-raised-cosine FIR at `sps` samples/symbol (CommPy's
+    rrcosfilter, ported - no scipy here)."""
+    n = int(num_taps)
+    fs = float(sps)
+    ts = 1.0
+    h = np.zeros(n)
+    for x in range(n):
+        t = (x - n / 2) / fs
+        if t == 0.0:
+            h[x] = 1.0 - alpha + 4.0 * alpha / np.pi
+        elif alpha != 0 and abs(abs(t) - ts / (4.0 * alpha)) < 1e-9:
+            h[x] = (alpha / np.sqrt(2.0)) * (
+                (1 + 2 / np.pi) * np.sin(np.pi / (4 * alpha))
+                + (1 - 2 / np.pi) * np.cos(np.pi / (4 * alpha)))
+        else:
+            h[x] = (np.sin(np.pi * t * (1 - alpha) / ts)
+                    + 4 * alpha * (t / ts) * np.cos(np.pi * t * (1 + alpha) / ts)) \
+                   / (np.pi * t * (1 - (4 * alpha * t / ts) ** 2) / ts)
+    return (h / np.sqrt((h ** 2).sum())).astype(np.complex64)
+
+
+_RRC = _rrc_taps(SYM_SAMP * 8 * 2 + 1, 0.4, SYM_SAMP)   # 17 taps, alpha 0.4
+
+# Timing loop (Mueller-Mueller, as in the reference decoder): 5-tap sinc
+# interpolator, error tanh(Re(dz * conj(prev))) once per symbol, 2nd
+# order loop. Costas loop removes the residual carrier/Doppler rotation
+# before the differential phase slicing.
+_TR_TH = np.array([-2., -1., 0., 1., 2.])
+_TR_W = np.sqrt(np.hamming(5))
+_TR_ALPHA = 0.0005
+_TR_BETA = 2.0 * np.sqrt(_TR_ALPHA)
+_CL_ALPHA = 0.05
+_CL_BETA = 0.2 * _CL_ALPHA ** 2
+
 
 def new_channel_state(did, key, freq_hz):
     """Fresh demodulation state for one tracked satellite channel."""
@@ -264,61 +424,84 @@ def new_channel_state(did, key, freq_hz):
         # Fixed rotator offset: recomputing it from the drifting centroid
         # would switch the frequency_shift LUT mid-stream (its period
         # changes with the offset, invalidating st["rot"]) and jump the
-        # rotation phase; the demod's dc estimator tracks the residual
-        # Doppler instead. Quantized to 500 Hz to bound the LUT cache.
+        # rotation phase; the Costas loop tracks the residual Doppler
+        # instead. Quantized to 500 Hz to bound the LUT cache.
         "shift_hz": int(SDR_OFFSET_HZ + (ORBCOMM_CENTER_HZ
                                         - _quantize(freq_hz))),
         "rot": 0,                    # offset rotator counter (dsp.frequency_shift)
-        "fir_tail": np.zeros(len(_ORB_TAPS) - 1, dtype=np.complex64),
-        "last_c": None, "dec_pos": 0,
-        "f48_count": 0,              # freq48 samples consumed (phase carrier)
-        "dc": None,                   # carrier center estimate (see demod_batch)
+        "t1_tail": np.zeros(len(_T1) - 1, dtype=np.complex64),
+        "t2_tail": np.zeros(len(_T2) - 1, dtype=np.complex64),
+        "rrc_tail": np.zeros(len(_RRC) - 1, dtype=np.complex64),
+        "dec1_pos": 0, "dec2_pos": 0,
+        # timing loop + costas loop state
+        "tau": 0.0, "dtau": 0.0, "tr_counter": 0,
+        "tr_buf": np.zeros(5, dtype=np.complex64),
+        "tr_dz": np.zeros(3, dtype=np.complex64),
+        "last_sym": 0j,
+        "cl_phase": 0.0, "cl_freq": 0.0,
+        "f96_count": 0,              # 9600 Hz samples consumed (symbol grid)
+        # Carrier tracking: the band detector's centroid can be a few
+        # hundred Hz off (offline analysis frequencies by ~1 kHz), which
+        # the narrow Costas loop cannot pull in fast (0.25 cycles/symbol
+        # at 1 kHz), and the satellite Doppler drifts ~250 Hz over a
+        # 48 s capture. Every 2 s the residual carrier is re-estimated as
+        # the power-weighted centroid of the 9600 Hz spectrum (the SDPSK
+        # hump is symmetric around the carrier; a 4th-power line is NOT
+        # reliable here - modulation artifacts sit at ~4.5 kHz in x^4)
+        # and removed with a phase-continuous rotator.
+        "carr_hz": None, "carr_buf": np.empty(0, dtype=np.complex64),
+        "carr_phase": 0.0,
+        "sym": np.empty(0, dtype=np.complex64),   # costas-compensated symbols
         "bits": np.empty(0, dtype=np.int8), "bit_base": 0,
         "trial": [np.empty(0, dtype=np.int8) for _ in range(SYM_SAMP)],
+        "trial_last": [None] * SYM_SAMP,   # last symbol per trial phase
+        "lock_last": None,                  # last symbol of the locked phase
         "phase": None, "orient": None,
         "grid": None,                # next expected packet start (absolute)
         "rescan": None,              # anchor search floor after a bad packet
         "seen": deque(maxlen=64),     # recent packet hex (dedup)
         "packets": 0, "bad": 0, "last_packet": 0.0,
-        "sat_id": None, "lat": None, "lon": None, "alt": None,
-        "gps_time": None, "gps_week": None,
+        "sat_id": None, "sat_name": None, "norad": None,
+        "lat": None, "lon": None, "alt": None,
+        "gps_time": None, "utc_time": None, "gps_week": None,
+        "az": None, "el": None,
+        "frame": None, "channel": None,
         "first_seen": time.time(), "last_seen": time.time(),
     }
 
-def _demod_channel_batch(c, st):
-    """Offset-rotated IQ batch -> 48 kHz frequency samples (the 96-bit
-    grid's phase source). Identical in output to filtering the whole
-    2.4 MHz batch with the 610-tap channel FIR and keeping every
-    50th sample - but the FIR is evaluated only AT those samples
-    (polyphase: one 610-wide dot product per output, via
-    sliding_window_view), ~20x cheaper than the full-rate FFT
-    convolution. On this machine the full-rate chain cost ~13 ms per
-    channel per 13.7 ms batch, so a single channel already saturated
-    the thread (waterfall fell behind real time); the polyphase form
-    leaves headroom for several simultaneous channels.
 
-    The filter tail and the decimation phase carry across batches
-    exactly like the AIS chain (fir_tail, dec_pos, last_c)."""
-    x = np.concatenate([st["fir_tail"], c])
-    st["fir_tail"] = x[-(len(_ORB_TAPS) - 1):].copy()
-    m = len(x) - len(_ORB_TAPS) + 1       # valid FIR output positions
-    if m <= 0:
-        return np.empty(0, dtype=np.float32)
-    start = (-st["dec_pos"]) % ORBCOMM_DEC
-    st["dec_pos"] = (st["dec_pos"] + m) % ORBCOMM_DEC
-    # convolve(x, h, 'valid')[j] == x[j:j+len] @ h[::-1]; the windowed
-    # sinc is symmetric, so the reversal is a no-op and the taps are
-    # used as they are
-    f = (np.lib.stride_tricks.sliding_window_view(x, len(_ORB_TAPS))
-         [start::ORBCOMM_DEC] @ _ORB_TAPS_C)
-    prev = st["last_c"]
-    if prev is None:
-        prev = f[0]
-    dd = np.empty(len(f), dtype=np.complex64)
-    dd[0] = f[0] * np.conj(prev)
-    np.multiply(f[1:], np.conj(f[:-1]), out=dd[1:])
-    st["last_c"] = f[-1].copy()
-    return np.arctan2(dd.imag, dd.real) * (ORBCOMM_FS / (2 * np.pi))
+def _channel_filter_batch(c, st):
+    """Offset-rotated 2.4 MHz IQ batch -> 9600 Hz complex samples.
+
+    Two polyphase stages (the FIR is evaluated only at the kept
+    samples, via sliding_window_view dot products), then the RRC
+    matched filter. Filter tails and decimation phases carry across
+    batches exactly like the AIS chain."""
+    x = np.concatenate([st["t1_tail"], c])
+    st["t1_tail"] = x[-(len(_T1) - 1):].copy()
+    m1 = len(x) - len(_T1) + 1
+    if m1 <= 0:
+        return np.empty(0, dtype=np.complex64)
+    start1 = (-st["dec1_pos"]) % _DEC1
+    st["dec1_pos"] = (st["dec1_pos"] + m1) % _DEC1
+    f1 = (np.lib.stride_tricks.sliding_window_view(x, len(_T1))
+          [start1::_DEC1] @ _T1_C)
+    y = np.concatenate([st["t2_tail"], f1])
+    st["t2_tail"] = y[-(len(_T2) - 1):].copy()
+    m2 = len(y) - len(_T2) + 1
+    if m2 <= 0:
+        return np.empty(0, dtype=np.complex64)
+    start2 = (-st["dec2_pos"]) % _DEC2
+    st["dec2_pos"] = (st["dec2_pos"] + m2) % _DEC2
+    f2 = (np.lib.stride_tricks.sliding_window_view(y, len(_T2))
+          [start2::_DEC2] @ _T2_C)
+    z = np.concatenate([st["rrc_tail"], f2])
+    st["rrc_tail"] = z[-(len(_RRC) - 1):].copy()
+    m3 = len(z) - len(_RRC) + 1
+    if m3 <= 0:
+        return np.empty(0, dtype=np.complex64)
+    return np.lib.stride_tricks.sliding_window_view(z, len(_RRC)) @ _RRC
+
 
 def _bits_append(st, new_bits):
     st["bits"] = np.concatenate([st["bits"], new_bits])
@@ -326,6 +509,7 @@ def _bits_append(st, new_bits):
         cut = len(st["bits"]) - _BITBUF
         st["bits"] = st["bits"][cut:]
         st["bit_base"] += cut
+
 
 def _scan_channel(st, now):
     """New checksum-valid packets in the locked-phase bit stream.
@@ -383,67 +567,127 @@ def _scan_channel(st, now):
         out.append(data)
     return out
 
+
+def _timing_costas_batch(mf, st):
+    """Matched-filter samples at 9600 Hz -> Costas-compensated symbols.
+
+    Per-sample Mueller-Mueller timing loop (5-tap sinc interpolator,
+    error once per symbol) followed by the Costas carrier loop, both
+    ported from the reference decoder. Runs at 2 samples/symbol, so a
+    27 ms live batch is ~250 iterations - cheap next to the old 48 kHz
+    per-batch work."""
+    tau, dtau, counter = st["tau"], st["dtau"], st["tr_counter"]
+    buf, dz = st["tr_buf"], st["tr_dz"]
+    cl_phase, cl_freq = st["cl_phase"], st["cl_freq"]
+    last = st["last_sym"]
+    out = np.empty(len(mf), dtype=np.complex64)
+    th, w = _TR_TH, _TR_W
+    for i in range(len(mf)):
+        buf[:-1] = buf[1:]
+        buf[-1] = mf[i]
+        hi = np.sinc(th - tau) * w
+        s = np.dot(buf, hi[::-1])
+        out[i] = s
+        dz[:-1] = dz[1:]
+        dz[-1] = s
+        d = -np.dot(dz, _DZ_TAPS)
+        counter += 1
+        if counter >= SYM_SAMP:
+            counter -= SYM_SAMP
+            prev = out[i - 1] if i else last
+            err = np.tanh((d * np.conj(prev)).real)
+            dtau += _TR_ALPHA * err
+            tau += _TR_BETA * err
+        tau += dtau / SYM_SAMP
+        comp = s * np.exp(-1j * cl_phase)
+        pe = np.sign(comp.real) * comp.imag - np.sign(comp.imag) * comp.real
+        cl_freq += _CL_BETA * pe
+        cl_phase += _CL_ALPHA * pe + cl_freq
+        last = s
+    st.update(tau=tau, dtau=dtau, tr_counter=counter, tr_buf=buf.copy(),
+              tr_dz=dz.copy(), cl_phase=cl_phase, cl_freq=cl_freq,
+              last_sym=last)
+    # costas-compensated symbol values at the loop's sample points; the
+    # caller slices them per symbol phase
+    return out
+
+
+_DZ_TAPS = np.array([-1.0, 0.0, 1.0])
+
+
 def demod_batch(c, st):
     """One IQ batch for one channel -> new valid packet bytes.
 
-    Trial phase: the symbol grid phase is unknown, so every one of the
-    10 sample offsets within a symbol is demodulated into its own
-    rolling stream and the Sync header scan looks for a validating
-    packet in each; the first checksum-valid packet locks the phase
-    (the stream is continuous, so the phase stays put for the whole
-    pass). Locked phase: the single stream is scanned on its grid.
+    Trial phase: the symbol grid phase is unknown, so both sample
+    offsets within a symbol (2 sps) are sliced into their own rolling
+    bit streams and the Sync scan looks for a validating packet in
+    each; the first checksum-valid packet locks the phase (the stream
+    is continuous and the timing loop tracks it, so the phase stays
+    put for the whole pass). Locked phase: the single stream is
+    scanned on its 96-bit grid.
 
-    The bit grid is continuous across batches: freq48 sample n of the
-    channel maps to symbol slot n % 10, with n carried in
-    st["f48_count"] (each batch's freq48 array starts mid-symbol, so
-    slicing every batch from its own sample 0 would scramble the
-    stream at the batch boundary).
+    Bits are differential phase: bit = 1 when the phase step to the
+    neighbouring symbol is +90 deg (reference decoder's slicer).
     """
-    f48 = _demod_channel_batch(c, st)
-    if len(f48) < 2 * SYM_SAMP:
+    mf = _channel_filter_batch(c, st)
+    if len(mf) < 2 * SYM_SAMP:
         return []
-    # Residual carrier offset: the two FSK tones sit exactly +/-1200 Hz
-    # around the carrier, so the robust mid-range of a batch estimates
-    # the center. A MEDIAN would not do - an unbalanced batch (almost
-    # all space bits while a satellite idles on Fill packets) puts the
-    # median ON a tone and corrupts every bit sliced from it. The
-    # estimate is clamped to +/-600 Hz per batch and EMA-smoothed, so
-    # even a single-tone batch cannot drag it outside the +/-1200
-    # slicing margin.
-    # 10th/90th percentiles by hand (np.percentile costs ~0.4 ms per
-    # channel per batch here) - linear interpolation, same values
-    s = np.sort(f48)
-    i10, i90 = 0.1 * (len(s) - 1), 0.9 * (len(s) - 1)
-    lo10, lo90 = int(i10), int(i90)
-    p10 = s[lo10] + (i10 - lo10) * (s[lo10 + 1] - s[lo10])
-    p90 = s[lo90] + (i90 - lo90) * (s[min(lo90 + 1, len(s) - 1)] - s[lo90])
-    obs = 0.5 * (float(p90) + float(p10))
-    if st["dc"] is None:
-        st["dc"] = obs
+    # rolling buffer of the uncorrected signal; the first estimate comes
+    # after just 0.5 s (so a mis-centred channel is corrected before the
+    # timing loop can lock onto a bad phase), later ones every 2 s. The
+    # centroid of the buffer's spectrum IS the current residual carrier
+    # (absolute, relative to the fixed channel shift), assigned directly.
+    buf = np.concatenate([st["carr_buf"], mf])
+    win = ORBCOMM_FS // 2 if st["carr_hz"] is None else 2 * ORBCOMM_FS
+    if len(buf) >= win:
+        seg = buf[-win:]
+        sp = np.abs(np.fft.fftshift(np.fft.fft(seg))) ** 2
+        fr = np.fft.fftshift(np.fft.fftfreq(len(seg), 1.0 / ORBCOMM_FS))
+        m = np.abs(fr) <= 4000.0
+        w = sp[m]
+        cent = float((w * fr[m]).sum() / w.sum())
+        if st["carr_hz"] is None:
+            state.log_console(f"🛰 Orbcomm: channel {st['key']} carrier offset "
+                              f"{cent:+.1f} Hz locked")
+        st["carr_hz"] = cent
+        st["carr_buf"] = np.empty(0, dtype=np.complex64)
     else:
-        obs = min(max(obs, st["dc"] - 600.0), st["dc"] + 600.0)
-        st["dc"] += 0.1 * (obs - st["dc"])
-    x = f48 - st["dc"]
-    n0 = st["f48_count"]
-    st["f48_count"] += len(f48)
+        st["carr_buf"] = buf
+    if st["carr_hz"]:
+        # phase-continuous rotator: phase accumulates at the current rate
+        n = np.arange(len(mf), dtype=np.float64)
+        mf = mf * np.exp(-1j * (st["carr_phase"]
+                                + 2 * np.pi * st["carr_hz"] * n / ORBCOMM_FS))
+        st["carr_phase"] += 2 * np.pi * st["carr_hz"] * len(mf) / ORBCOMM_FS
+    syms = _timing_costas_batch(mf, st)
+    n0 = st["f96_count"]
+    st["f96_count"] += len(syms)
     now = time.time()
     if st["phase"] is None:
         for ph in range(SYM_SAMP):
             trial = st["trial"][ph]
             start = (ph - n0) % SYM_SAMP
-            len_before = len(trial)
-            trial = np.concatenate([trial, x[start::SYM_SAMP] > 0])
+            d = syms[start::SYM_SAMP]
+            if len(d) < 1:
+                continue
+            # carry the last symbol across batches: the differential
+            # phase needs the symbol before the first one of this batch
+            prev = st["trial_last"][ph]
+            d_full = np.concatenate(([prev], d)) if prev is not None else d
+            st["trial_last"][ph] = d[-1]
+            if len(d_full) < 2:
+                continue
+            dd = d_full[1:] * np.conj(d_full[:-1])
+            new_bits = (np.arctan2(dd.imag, dd.real) > 0).astype(np.int8)
+            trial = np.concatenate([trial, new_bits])
             if len(trial) > _TRIALBUF:
                 trial = trial[-_TRIALBUF:]
             st["trial"][ph] = trial
             # Only Fletcher-test header matches that involve new bits:
-            # every position holding a complete packet was already
-            # tested (and failed) last batch, and on noise the full
-            # re-scan ran ~90 Python-level packet builds per phase
-            # per batch. A 96-bit packet incomplete last batch starts
-            # at len_before-95 .. len_before-1; earlier starts are old
-            # news (anchors are always 96-bit windows).
-            anchor = _find_anchor(trial, max(0, len_before - 95))
+            # the new bits are the last len(new_bits) positions (after
+            # the rolling-buffer truncation), and a 96-bit packet that
+            # only completes now starts at most 95 bits before them.
+            anchor = _find_anchor(trial, max(0, len(trial) - len(new_bits) - 95))
             if anchor is None:
                 continue
             ix, data, orient = anchor
@@ -451,13 +695,34 @@ def demod_batch(c, st):
             st["orient"] = orient
             st["bits"] = trial.astype(np.int8)
             st["bit_base"] = 0
+            st["lock_last"] = d[-1]
+            st["bad_at_lock"] = st["bad"]
             st["grid"] = ix + (192 if data[0] == EPHEMERIS else 96)
             st["seen"].append(bytes(data).hex())
             return [data]        # lock: the grid takes over from here
         return []
     start = (st["phase"] - n0) % SYM_SAMP
-    _bits_append(st, (x[start::SYM_SAMP] > 0).astype(np.int8))
-    return _scan_channel(st, now)
+    d = syms[start::SYM_SAMP]
+    if len(d) >= 1:
+        prev = st["lock_last"]
+        d_full = np.concatenate(([prev], d)) if prev is not None else d
+        st["lock_last"] = d[-1]
+        if len(d_full) >= 2:
+            dd = d_full[1:] * np.conj(d_full[:-1])
+            _bits_append(st, (np.arctan2(dd.imag, dd.real) > 0).astype(np.int8))
+    packets = _scan_channel(st, now)
+    # the reference decoder resets when too many packets fail; do the
+    # same by dropping the symbol-phase lock (both phases are retried,
+    # and the timing loop keeps running so a drifted clock re-locks)
+    if st["bad"] - st.get("bad_at_lock", 0) > 8:
+        st["phase"] = None
+        st["trial"] = [np.empty(0, dtype=np.int8) for _ in range(SYM_SAMP)]
+        st["trial_last"] = [None] * SYM_SAMP
+        st["bits"] = np.empty(0, dtype=np.int8)
+        st["bit_base"] = 0
+        st["grid"] = None
+        return packets
+    return packets
 
 # ---------- decoded packets -> state, log, waterfall marks ----------
 
@@ -465,12 +730,16 @@ def _display_entry(st):
     return {
         "dongle": st["dongle"], "key": st["key"],
         "freq_khz": round(st["freq_hz"] / 1000.0, 1),
+        "channel": channel_label(st["freq_hz"]),
         "packets": st["packets"], "bad": st["bad"],
         "first_seen": round(st["first_seen"], 2),
         "last_seen": round(st["last_seen"], 2),
         "last_packet": round(st["last_packet"], 2),
-        "sat_id": st["sat_id"], "lat": st["lat"], "lon": st["lon"],
-        "alt": st["alt"], "gps_time": st["gps_time"],
+        "sat_id": st["sat_id"], "sat_name": st["sat_name"],
+        "norad": st["norad"], "frame": st["frame"],
+        "lat": st["lat"], "lon": st["lon"], "alt": st["alt"],
+        "az": st["az"], "el": st["el"],
+        "gps_time": st["gps_time"], "utc_time": st["utc_time"],
         "gps_week": st["gps_week"],
     }
 
@@ -491,14 +760,28 @@ def handle_packets(st, packets, now=None):
             "freq_khz": round(st["freq_hz"] / 1000.0, 1),
             "type": ptype, "hex": bytes(data).hex(),
         }
-        if ptype == "Sync":
-            st["sat_id"] = bytes(data[6:8]).hex()
+        if ptype == "Sync" and len(data) >= 10:
+            # 65 A8 F9 | sat id (byte 3) | channel | frame counter LE
+            sid = data[SYNC_SAT_ID_IX]
+            name, norad = sat_name(sid)
+            st["sat_id"] = f"{sid:02x}"
+            st["sat_name"], st["norad"] = name, norad
+            st["frame"] = int.from_bytes(bytes(data[SYNC_FRAME_IX:SYNC_FRAME_IX + 4]),
+                                         "little")
+            st["channel"] = channel_label(st["freq_hz"])
             entry["sat_id"] = st["sat_id"]
+            entry["sat_name"] = name
+            entry["norad"] = norad
+            entry["frame"] = st["frame"]
+            entry["channel"] = st["channel"]
         elif ptype == "Ephemeris":
             pos = parse_ephemeris(data)
             if pos:
                 st.update(pos)
                 entry.update(pos)
+                if pos.get("sat_id"):
+                    st["sat_id"] = pos["sat_id"]
+                    st["sat_name"], st["norad"] = pos["sat_name"], pos["norad"]
         _log_message(entry)
         with state.orbcomm_lock:
             state.orbcomm_packets.append(entry)
@@ -817,13 +1100,23 @@ def _prune_channels(det):
 # ---------- test/simulation helpers (used by tests/test_orbcomm.py) ----------
 
 def sdpsk_modulate(data_bits, fs=SDR_RATE, amp=0.6):
-    """SDPSK test signal: +90 deg/symbol for a 1, -90 for a 0 == a
-    continuous-phase +/-1200 Hz FSK (what the discriminator's sign
-    slicing recovers bit-for-bit)."""
+    """SDPSK test signal, linear-ramp variant: +90 deg/symbol for a 1,
+    -90 for a 0 ramps the carrier == continuous-phase +/-1200 Hz FSK
+    (modulation index 0.5). The differential-phase slicer recovers the
+    bits either way (over one symbol the phase advances +/-90 deg)."""
     up = np.repeat(np.array(data_bits, dtype=np.int8) * 2 - 1,
                    fs // ORBCOMM_SYMRATE)
     fm = up * (ORBCOMM_SYMRATE / 4.0)
     phase = 2 * np.pi * np.cumsum(fm) / fs
+    return (amp * np.exp(1j * phase)).astype(np.complex64)
+
+def sdpsk_modulate_steps(data_bits, fs=SDR_RATE, amp=0.6):
+    """SDPSK test signal, phase-STEP variant (what the 2026-11-11
+    recording actually shows: symmetric +/-90 deg steps at the symbol
+    boundaries, near-zero instantaneous frequency within a symbol):
+    each symbol holds a constant phase, advanced by +/-90 deg."""
+    steps = (np.array(data_bits, dtype=np.int8) * 2 - 1) * (np.pi / 2.0)
+    phase = np.repeat(np.cumsum(steps), fs // ORBCOMM_SYMRATE)
     return (amp * np.exp(1j * phase)).astype(np.complex64)
 
 def packet_bits(data):

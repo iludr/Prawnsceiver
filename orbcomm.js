@@ -29,12 +29,21 @@ function applyStatus(s) {
         if (ch.lat !== null && ch.lat !== undefined) {
             pos = '<a href="https://www.google.com/maps?q=' + ch.lat + ',' + ch.lon
                 + '" target="_blank" rel="noopener">' + ch.lat.toFixed(3) + ', ' + ch.lon.toFixed(3) + '</a>'
-                + ' · ' + Math.round(ch.alt) + ' km';
+                + ' · ' + Math.round(ch.alt) + ' km'
+                + (ch.az !== null && ch.az !== undefined
+                   ? ' · az ' + ch.az.toFixed(0) + '° el ' + ch.el.toFixed(0) + '°' : '');
         }
+        const sat = ch.sat_name
+            ? esc(ch.sat_name) + ' <span class="na">0x' + ch.sat_id.toUpperCase() + '</span>'
+            : (ch.sat_id ? '0x' + esc(ch.sat_id.toUpperCase()) : '(no Sync yet)');
+        const freq = ch.freq_khz.toFixed(1) + ' kHz'
+            + (ch.channel ? ' · ch ' + esc(ch.channel.channel)
+                + ' ' + ch.channel.nominal_mhz.toFixed(4) + ' MHz'
+                + (ch.channel.offset_khz >= 0 ? '+' : '') + ch.channel.offset_khz.toFixed(1) + 'k' : '');
         html += '<tr>'
-            + cell(esc(ch.sat_id ? ch.sat_id.toUpperCase() : '(no Sync yet)'), 'sat')
+            + cell(sat, 'sat')
             + cell(esc(ch.key))
-            + cell(esc(ch.freq_khz.toFixed(1) + ' kHz'), 'ch')
+            + cell(esc(freq), 'ch')
             + cell(esc(ch.packets))
             + cell(esc(ch.bad))
             + cell(pos, 'pos')
@@ -57,14 +66,17 @@ function applyLog(log) {
         let pos = null;
         if (e.lat !== null && e.lat !== undefined) {
             pos = '<a href="https://www.google.com/maps?q=' + e.lat + ',' + e.lon
-                + '" target="_blank" rel="noopener">' + e.lat.toFixed(3) + ', ' + e.lon.toFixed(3) + '</a>';
+                + '" target="_blank" rel="noopener">' + e.lat.toFixed(3) + ', ' + e.lon.toFixed(3) + '</a>'
+                + (e.az !== null && e.az !== undefined
+                   ? ' · az ' + e.az.toFixed(0) + '° el ' + e.el.toFixed(0) + '°' : '');
         }
+        const sat = e.sat_name ? esc(e.sat_name) : (e.sat_id ? '0x' + esc(e.sat_id.toUpperCase()) : '');
         html += '<tr>'
             + cell(esc(e.time), 't')
             + cell(esc(e.dongle))
             + cell(esc(e.freq_khz + ' kHz'), 'ch')
             + cell(esc(e.type), 'type')
-            + cell(esc(e.sat_id ? e.sat_id.toUpperCase() : ''), 'sat')
+            + cell(sat, 'sat')
             + cell(pos, 'pos')
             + cell(esc(e.hex), 'hex')
             + '</tr>';
