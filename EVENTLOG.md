@@ -2836,3 +2836,27 @@ baseline tree too (pre-existing), so the targeted check above stands in.
   whole-file load OOM-rebooted this 8 GB VM twice, see 2026-11-12 ~17:2x).
 - orbcomm.js shows satellite name, channel label and az/el. Message
   (0x1A) payloads are user traffic and stay undecoded on purpose.
+
+## 2026-11-12 ~18:30 — mode survey vs reference implementations (AIS/SSTV/POCSAG/APRS/ISM/ADS-B)
+
+- Orbcomm was the one broken mode (see previous entry); all others check
+  out against their references: AIS (rtl-ais/aisdecoder: GMSK slicing,
+  HDLC 0x7E + CRC residue 0xF0B8 — validated on the Helsinki capture),
+  POCSAG (multimon-ng: BCH(31,21) 0x769, sync 0x7CD215D8, idle
+  0x7A89C197), APRS (full AX.25 + G3RUH + MIC-E + telemetry), ISM
+  (rtl_433 layouts, verified on the 2026-10-23 433 MHz capture), ADS-B
+  (dump1090-style CRC + military ICAO ranges), SSTV (pysstv).
+- AIS: added message types 12 (addressed safety text: seq@38, dest@40,
+  retx@70, spare@71, text@72) and 14 (broadcast safety text @38) to
+  parse_payload — previously dropped. tests/test_ais.py section 7b
+  covers both. NOTE: test_ais section 13 (24 h log trim) fails on the
+  BASELINE too (pre-existing, reproduced with changes stashed) — not
+  caused by this work, left alone.
+- SSTV: _decode_sstv now falls back to forced Robot 36 with header
+  parsing off when VIS auto-detect finds nothing (weak passes corrupt
+  the VIS). Verified with a synthetic Robot 36 WAV: auto=0,
+  forced headerless=1 image.
+- RAM: this 8 GB VM was OOM-rebooted twice by whole-recording loads
+  (48 s x 2.4 Msps complex64 = ~1 GB per array, several copies). All
+  analysis now memmaps + processes in <=0.5 s chunks; keep any single
+  process under ~1.5 GB RSS.
