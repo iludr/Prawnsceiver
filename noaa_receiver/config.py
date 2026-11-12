@@ -165,6 +165,13 @@ RECORD_ISS = True
 # analysis, see tools/iq433/README.md).
 ISM_CENTER_HZ = 433_920_000
 
+# ACARS aircraft datalink (see decoding/acars.py): a dongle in the ACARS
+# role parks here — the primary VHF ACARS channel worldwide — and decodes
+# the 2400 bps MSK downlink messages (acarsdec-compatible framing).
+ACARS_CENTER_HZ = 131_550_000
+# Rolling decoded-message log (acars_messages table), trimmed by ts
+ACARS_LOG_KEEP_HOURS = 72
+
 # DAB+ broadcast radio (see decoding/dab.py): a dongle in the DAB+ role
 # parks here and decodes the DAB/DAB+ ensemble of the local transmitter
 # with welle-cli (welle.io's command line receiver), streaming the audio

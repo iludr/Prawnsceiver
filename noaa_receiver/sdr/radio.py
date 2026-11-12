@@ -537,9 +537,9 @@ def _persist_dongles():
                         host, port = e['host'], int(e['port'])
                     cur.execute("INSERT INTO dongles (host, port, ais, orbcomm,"
                                 " aprs, aprs_iss, aprs_lasar, pocsag, adsb,"
-                                " auto_sat, sat_mode, ism, dab, dab_channel,"
+                                " auto_sat, sat_mode, ism, acars, dab, dab_channel,"
                                 " gain_auto, direct_sample, bias_tee, added_ts)"
-                                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                                 (host, port,
                                  1 if e.get('ais') else 0,
                                  1 if e.get('orbcomm') else 0,
@@ -551,6 +551,7 @@ def _persist_dongles():
                                  1 if e.get('auto_sat') else 0,
                                  e.get('sat_mode') or 'meteor',
                                  1 if e.get('ism') else 0,
+                                 1 if e.get('acars') else 0,
                                  1 if e.get('dab') else 0,
                                  e.get('dab_channel') or '5C',
                                  1 if e.get('gain_auto') else 0,
@@ -580,8 +581,8 @@ def _new_entry(did, host, port, primary, usb_idx=None, usb_name=None,
         'label': f'{host}:{port}', 'tuner': 'rtl_tcp', 'primary': primary,
         'ais': did == AIS_DONGLE, 'orbcomm': False, 'aprs': False,
         'aprs_iss': False, 'aprs_lasar': False,
-        'pocsag': False, 'adsb': False, 'ism': False, 'auto_sat': False,
-        'dab': False, 'dab_channel': '5C',
+        'pocsag': False, 'adsb': False, 'ism': False, 'acars': False,
+        'auto_sat': False, 'dab': False, 'dab_channel': '5C',
         'sat_mode': 'meteor', 'direct_sample': False, 'bias_tee': False,
         'usb_idx': usb_idx, 'proc': None,
         'usb_name': usb_name, 'usb_serial': usb_serial,
@@ -711,6 +712,7 @@ _ROLE_DEFS = {
     'pocsag': ('📟', 'POCSAG paging (466.0 MHz)'),
     'adsb': ('✈️', 'ADS-B (1090 MHz)'),
     'ism': ('🌡', 'ISM sensors (433.92 MHz)'),
+    'acars': ('🛩', 'ACARS aircraft messages (131.550 MHz)'),
     'dab': ('📻', 'DAB+ broadcast radio (band III)'),
 }
 
@@ -821,6 +823,13 @@ def set_dongle_ism(did, on):
     return _set_dongle_role(did, 'ism', on)
 
 
+def set_dongle_acars(did, on):
+    """Dedicate this dongle to the ACARS aircraft datalink (131.550 MHz,
+    2400 bps MSK downlink messages — see decoding/acars.py) and back —
+    see _set_dongle_role."""
+    return _set_dongle_role(did, 'acars', on)
+
+
 def set_dongle_adsb(did, on):
     """Dedicate this dongle to the ADS-B downlink (1090 MHz — Mode S
     extended squitters: aircraft identification, position and
@@ -889,13 +898,15 @@ def set_dongle_aprs_lasar(did, on):
 
 # The dedicated decode role flags (dashboard role dropdown) — one
 # dongle, one role
-_ROLE_FLAGS = ('ais', 'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism', 'dab')
+_ROLE_FLAGS = ('ais', 'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism', 'acars',
+               'dab')
 
 
 def _dongle_role(entry):
     """The dedicated decode role a dongle is currently in ('ais',
-    'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism'), or None when it tracks
-    the satellites (a manual frequency override is not a role)."""
+    'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism', 'acars', 'dab'), or None
+    when it tracks the satellites (a manual frequency override is not a
+    role)."""
     for role in _ROLE_FLAGS:
         if entry.get(role):
             return role
@@ -1192,24 +1203,25 @@ def load_dongles():
     entries = [(r['host'], r['port'], bool(r['ais']), bool(r['orbcomm']),
                 bool(r['aprs']), bool(r['aprs_iss']), bool(r['aprs_lasar']),
                 bool(r['pocsag']), bool(r['adsb']), bool(r['auto_sat']),
-                r['sat_mode'] or 'meteor', bool(r['ism']),
+                r['sat_mode'] or 'meteor', bool(r['ism']), bool(r['acars']),
                 bool(r['gain_auto']), bool(r['dab']),
                 r['dab_channel'] or '5C', bool(r['direct_sample']),
                 bool(r['bias_tee']))
                for r in db.query("SELECT host, port, ais, orbcomm, aprs,"
                                  " aprs_iss, aprs_lasar, pocsag, adsb,"
-                                 " auto_sat, sat_mode, ism, dab, dab_channel,"
-                                 " gain_auto, direct_sample, bias_tee"
+                                 " auto_sat, sat_mode, ism, acars, gain_auto,"
+                                 " dab, dab_channel, direct_sample, bias_tee"
                                  " FROM dongles ORDER BY port, host")]
     from_db = bool(entries)   # persisted rows are the source of truth
     if not entries:
         entries = [(h, p, False, False, False, False, False, False, False,
-                    False, 'meteor', False, False, False, '5C', False, False)
+                    False, 'meteor', False, False, False, False, '5C', False,
+                    False)
                    for h, p in DEFAULT_DONGLES]
     for host, port, was_ais, was_orbcomm, was_aprs, was_iss, was_lasar, \
             was_pocsag, was_adsb, was_auto_sat, was_sat_mode, was_ism, \
-            was_gain_auto, was_dab, was_dab_channel, was_direct_sample, \
-            was_bias_tee in entries:
+            was_acars, was_gain_auto, was_dab, was_dab_channel, \
+            was_direct_sample, was_bias_tee in entries:
         try:
             did, _ = add_dongle(host, port)
         except ValueError as e:
@@ -1224,7 +1236,7 @@ def load_dongles():
             # the ADS-B dongle, measured live 2026-10-17)
             with state.status_lock:
                 for flag in ('ais', 'orbcomm', 'aprs', 'aprs_iss',
-                             'aprs_lasar', 'pocsag', 'adsb'):
+                             'aprs_lasar', 'pocsag', 'adsb', 'acars'):
                     state.sdrs[did][flag] = False
                 # the auto-join checkbox is a setting, not a role: it
                 # restores independently of the role chain below
@@ -1233,8 +1245,9 @@ def load_dongles():
                 # (meteor / iss) this dongle tracks or auto-joins
                 if was_sat_mode in state.SAT_MODES:
                     state.sdrs[did]['sat_mode'] = was_sat_mode
-                # the ISM role and the AGC flag are settings too
+                # the ISM and ACARS roles and the AGC flag are settings too
                 state.sdrs[did]['ism'] = was_ism
+                state.sdrs[did]['acars'] = was_acars
                 state.sdrs[did]['gain_auto'] = was_gain_auto
                 # direct sampling (HF) is a setting too
                 state.sdrs[did]['direct_sample'] = was_direct_sample
@@ -1289,6 +1302,12 @@ def load_dongles():
             # the flag itself was restored with the settings above
             state.log_console(f"Dongle {did} restored to ISM (433.92 MHz sensors)"
                               + " - persisted role")
+        elif was_acars:
+            # and the ACARS role: the receiver resumes on 131.550 MHz,
+            # decoding aircraft datalink messages (see decoding/acars.py)
+            # — the flag itself was restored with the settings above
+            state.log_console(f"Dongle {did} restored to ACARS (131.550 MHz"
+                              " aircraft messages) - persisted role")
         elif was_dab:
             # and the DAB+ role: the receiver resumes on the persisted
             # DAB block (see decoding/dab.py) — the flag itself was
@@ -1396,8 +1415,8 @@ def _worker_cfg(did):
     with e['lock']:
         cfg = {"cmd": "cfg"}
         for flag in ('ais', 'orbcomm', 'aprs', 'aprs_iss', 'aprs_lasar',
-                     'pocsag', 'adsb', 'ism', 'dab', 'auto_sat', 'paused',
-                     'gain_auto', 'direct_sample', 'bias_tee'):
+                     'pocsag', 'adsb', 'ism', 'acars', 'dab', 'auto_sat',
+                     'paused', 'gain_auto', 'direct_sample', 'bias_tee'):
             cfg[flag] = bool(e.get(flag))
         cfg['sat_mode'] = e.get('sat_mode') or 'meteor'
         cfg['dab_channel'] = e.get('dab_channel') or '5C'
@@ -1436,7 +1455,7 @@ def _broadcast_sched():
 def _apply_decode(mod, args):
     """Apply one decoded message in the MASTER process (single writer for
     the DB + live registries the API serves)."""
-    from ..decoding import adsb, ais, aprs, orbcomm, pocsag, ism
+    from ..decoding import acars, adsb, ais, aprs, orbcomm, pocsag, ism
     try:
         if mod == 'adsb':
             adsb.handle_message(args[0])
@@ -1453,6 +1472,8 @@ def _apply_decode(mod, args):
             pocsag._log_page(args[0])
         elif mod == 'ism':
             ism._register(args[0])
+        elif mod == 'acars':
+            acars.handle_message(args[0])
     except Exception as e:
         state.log_console(f"worker decode apply failed ({mod}): {e}", "warn")
 
@@ -1507,7 +1528,7 @@ def _worker_reader(did, conn):
                         # the decode-role enable flags live in the worker
                         # process; mirror them here from the role flags
                         for flag in ('ais', 'orbcomm', 'aprs', 'pocsag',
-                                     'ism', 'dab', 'adsb'):
+                                     'ism', 'acars', 'dab', 'adsb'):
                             en = f'{flag}_enabled'
                             dg = f'{flag}_dongle'
                             if entry.get(flag):
@@ -1530,6 +1551,11 @@ def _worker_reader(did, conn):
                                     (s.get('proto'), s.get('id'),
                                      s.get('channel')): s
                                     for s in msg['ism_sensors']}
+                        if 'acars_aircraft' in msg:
+                            with state.acars_lock:
+                                state.acars_aircraft = {
+                                    a.get('reg'): a
+                                    for a in msg['acars_aircraft']}
                     elif t == 'log':
                         state.log_console(msg.get('msg', ''),
                                           msg.get('level', 'info'))
@@ -1701,6 +1727,10 @@ def sdr_thread():
                     from ..decoding.ism import ism_capture_thread
                     t = threading.Thread(target=ism_capture_thread, args=(did,),
                                          daemon=True, name=f'ism-{did}')
+                elif entry.get('acars'):
+                    from ..decoding.acars import acars_capture_thread
+                    t = threading.Thread(target=acars_capture_thread, args=(did,),
+                                         daemon=True, name=f'acars-{did}')
                 else:
                     t = threading.Thread(target=sdr_capture_thread, args=(did,),
                                          daemon=True, name=f'sdr-{did}')
@@ -2125,7 +2155,7 @@ def sdr_capture_thread(did):
             return
         if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') or \
                 entry.get('pocsag') or entry.get('adsb') or entry.get('ism') \
-                or entry.get('dab'):
+                or entry.get('acars') or entry.get('dab'):
             # AIS, Orbcomm or POCSAG was switched on from the dashboard after this
             # thread started: hand the dongle over to the supervisor's
             # dedicated capture thread for the new role
@@ -2249,7 +2279,7 @@ def sdr_capture_thread(did):
                 # — without this check the thread would reconnect as
                 # a ghost and hold the dongle forever
                 if entry.get('closed') or entry.get('paused') or entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') or \
-                entry.get('pocsag') or entry.get('adsb') or entry.get('ism') or entry.get('dab'):
+                entry.get('pocsag') or entry.get('adsb') or entry.get('ism') or entry.get('acars') or entry.get('dab'):
                     break
                 raw = reader.read_batch(CAPTURE_BATCH)
                 if raw is None:
@@ -2437,7 +2467,8 @@ def sdr_capture_thread(did):
             if not entry.get('closed') and not entry.get('ais') \
                     and not entry.get('orbcomm') and not entry.get('paused') \
                     and not entry.get('pocsag') and not entry.get('adsb') \
-                    and not entry.get('ism') and not entry.get('dab'):   # a removed/role-switched/paused dongle's socket is
+                    and not entry.get('ism') and not entry.get('acars') \
+                    and not entry.get('dab'):   # a removed/role-switched/paused dongle's socket is
                 state.log_console(f"SDR thread error (dongle {did}): {e}", "error")  # closed under the thread — not an error
         entry['connected'] = False
         entry['sock'] = None
@@ -2449,7 +2480,8 @@ def sdr_capture_thread(did):
         finalize_manual_rec()
         if entry.get('closed') or entry.get('ais') or entry.get('orbcomm') \
                 or entry.get('aprs') or entry.get('pocsag') or entry.get('adsb') \
-                or entry.get('ism') or entry.get('dab') or entry.get('paused'):
+                or entry.get('ism') or entry.get('acars') or entry.get('dab') \
+                or entry.get('paused'):
             # a removed/role-switched/paused dongle never reconnects;
             # a dongle removed mid-backoff also needs its WAV closed here
             close_wav()

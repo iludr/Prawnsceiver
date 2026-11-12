@@ -78,6 +78,10 @@ def main():
     from ..decoding import ism as _ism
     _ism.restore_sensors()
 
+    # ACARS aircraft: rebuild the registry from the message log tail
+    from ..decoding import acars as _acars
+    _acars.restore_aircraft()
+
     # Start scheduler thread (TLE refresh + pass prediction + frequency switching)
     threading.Thread(target=scheduler_thread, daemon=True).start()
 

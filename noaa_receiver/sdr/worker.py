@@ -72,8 +72,8 @@ def main():
     entry = radio._new_entry(did, host, int(port), primary=False)
     if row:
         for flag in ('ais', 'orbcomm', 'aprs', 'aprs_iss', 'aprs_lasar',
-                     'pocsag', 'adsb', 'ism', 'dab', 'auto_sat', 'gain_auto',
-                     'direct_sample'):
+                     'pocsag', 'adsb', 'ism', 'acars', 'dab', 'auto_sat',
+                     'gain_auto', 'direct_sample'):
             entry[flag] = bool(row.get(flag))
         if row.get('sat_mode') in state.SAT_MODES:
             entry['sat_mode'] = row['sat_mode']
@@ -90,7 +90,7 @@ def main():
 
     # Decode results go to the MASTER (single DB writer + live registries
     # the web API serves): patch the module-level handlers to forward.
-    from ..decoding import adsb, ais, aprs, orbcomm, pocsag, ism
+    from ..decoding import acars, adsb, ais, aprs, orbcomm, pocsag, ism
 
     def _fwd(mod_name, fn):
         def wrapper(*args, **kwargs):
@@ -114,6 +114,7 @@ def main():
     orbcomm.handle_packets = _fwd('orbcomm', orbcomm.handle_packets)
     pocsag._log_page = _fwd('pocsag', pocsag._log_page)
     ism._register = _fwd('ism', ism._register)
+    acars.handle_message = _fwd('acars', acars.handle_message)
 
     # ---- control loop: apply master commands to local state ----
     def control_loop():
@@ -148,8 +149,8 @@ def main():
                     with state.status_lock:
                         for flag in ('ais', 'orbcomm', 'aprs', 'aprs_iss',
                                      'aprs_lasar', 'pocsag', 'adsb', 'ism',
-                                     'dab', 'auto_sat', 'paused', 'gain_auto',
-                                     'direct_sample'):
+                                     'acars', 'dab', 'auto_sat', 'paused',
+                                     'gain_auto', 'direct_sample'):
                             if flag in msg:
                                 entry[flag] = bool(msg[flag])
                         if 'sat_mode' in msg and msg['sat_mode'] in state.SAT_MODES:
@@ -252,6 +253,9 @@ def main():
                 if entry.get('ism'):
                     with state.ism_lock:
                         extra['ism_sensors'] = list(state.ism_sensors.values())
+                if entry.get('acars'):
+                    with state.acars_lock:
+                        extra['acars_aircraft'] = list(state.acars_aircraft.values())
                 if extra:
                     st.update(extra)
                 _send_json(sock, st)
@@ -298,6 +302,9 @@ def main():
         elif entry.get('ism'):
             from ..decoding.ism import ism_capture_thread
             t = threading.Thread(target=ism_capture_thread, args=(did,), daemon=True)
+        elif entry.get('acars'):
+            from ..decoding.acars import acars_capture_thread
+            t = threading.Thread(target=acars_capture_thread, args=(did,), daemon=True)
         else:
             t = threading.Thread(target=radio.sdr_capture_thread, args=(did,), daemon=True)
         if t is not None:

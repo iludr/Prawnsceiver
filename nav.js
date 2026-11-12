@@ -20,6 +20,7 @@
         ['/orbcomm', '🛰',  'Orbcomm Downlink',          'img/thumbs/Orbcomm.jpg', 'img/Orbcomm.png'],
         ['/aprs',    '📡',  'APRS Packet Log',           'img/thumbs/APRS.jpg',    'img/APRS.png'],
         ['/adsb',    '✈️',  'ADS-B Aircraft Tracking',   'img/thumbs/ADSB.jpg',    'img/ADSB.png'],
+        ['/acars',   '🛩️',  'ACARS Aircraft Messages'],
         ['/pocsag',  '📟',  'POCSAG Paging',            'img/thumbs/POCSAG.jpg',  'img/POCSAG.png'],
         ['/ism',     '🌡',  '433 MHz ISM Sensors',      'img/thumbs/ISM.jpg',     'img/ISM.png'],
         ['/dab',     '📻',  'DAB+ Radio'],

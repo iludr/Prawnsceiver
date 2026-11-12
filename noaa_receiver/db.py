@@ -118,6 +118,12 @@ CREATE TABLE IF NOT EXISTS ism_messages (
     id INTEGER PRIMARY KEY, ts REAL, entry TEXT);
 CREATE INDEX IF NOT EXISTS ism_messages_ts ON ism_messages(ts);
 
+-- Decoded ACARS aircraft messages (see decoding/acars.py); the aircraft
+-- registry is rebuilt from this log's tail on startup
+CREATE TABLE IF NOT EXISTS acars_messages (
+    id INTEGER PRIMARY KEY, ts REAL, entry TEXT);
+CREATE INDEX IF NOT EXISTS acars_messages_ts ON acars_messages(ts);
+
 -- Every ADS-B aircraft ever received (like the AIS ships table);
 -- the full aircraft dict is kept as JSON so the page shape is stable
 CREATE TABLE IF NOT EXISTS adsb_aircrafts (
@@ -221,6 +227,11 @@ def connect():
                 # DAB+ broadcast-radio role (see decoding/dab.py)
                 _conn.execute("ALTER TABLE dongles"
                               " ADD COLUMN dab INTEGER DEFAULT 0")
+                _conn.commit()
+            if "acars" not in cols:
+                # ACARS aircraft-datalink role (see decoding/acars.py)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN acars INTEGER DEFAULT 0")
                 _conn.commit()
             if "dab_channel" not in cols:
                 # The DAB block a dongle in the DAB+ role tunes

@@ -230,6 +230,17 @@ ism_dongle = None
 ism_sensors = {}
 ism_packets = deque(maxlen=100)
 
+# ACARS aircraft datalink (see noaa_receiver/decoding/acars.py): a dongle
+# in the ACARS role tunes to config.ACARS_CENTER_HZ (131.550 MHz) and
+# decodes the 2400 bps MSK messages. acars_aircraft maps registration ->
+# latest message summary; acars_messages keeps the most recent decoded
+# messages for the page's live feed.
+acars_lock = threading.Lock()
+acars_enabled = False
+acars_dongle = None
+acars_aircraft = {}
+acars_messages = deque(maxlen=100)
+
 # DAB+ broadcast radio (see noaa_receiver/decoding/dab.py): a dongle in
 # the DAB+ role runs welle-cli (welle.io's CLI receiver) in web mode
 # against the dongle's rtl_tcp stream; dab_channel is the tuned DAB

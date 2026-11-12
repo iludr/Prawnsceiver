@@ -18,19 +18,20 @@ from ..config import (AUDIO_RATE, LOGDIR, LAT, LON, MANUAL_TUNE_LOCKOUT_MINS,
                    METEOR_LRPT_HZ, RECORD_DIR, RECORD_LOCAL_DIR, SDR_RATE,
                    UTC_OFFSET, WEBDIR, utc_to_local)
 
-from ..decoding import adsb, adsb_readsb, ais, aprs, dab, ism, orbcomm, pocsag
+from ..decoding import (acars, adsb, adsb_readsb, ais, aprs, dab, ism,
+                       orbcomm, pocsag)
 from ..sdr import scan
 from ..decoding.decode import decode_recording, forget_decode_marker
 from .history import (_load_history, get_recordings, quality_map,
                         recording_path, set_recording_quality)
-from .pages import (ADSB_HTML, AIS_HTML, APRS_HTML, CONSOLE_HTML,
+from .pages import (ACARS_HTML, ADSB_HTML, AIS_HTML, APRS_HTML, CONSOLE_HTML,
                     DAB_HTML, HISTORY_HTML, ISM_HTML, ORBCOMM_HTML,
                     POCSAG_HTML, TUNER_HTML)
 from .thumbs import THUMB_SUFFIX, ensure_thumb
 from ..tracking.passes import HAS_SKYFIELD, load, passes_to_json, wgs84
 from ..tracking.satnogs import satellite_info
 from ..sdr.radio import (add_dongle, remove_dongle, set_dongle_adsb,
-                        set_dongle_ais, set_dongle_aprs,
+                        set_dongle_acars, set_dongle_ais, set_dongle_aprs,
                         set_dongle_aprs_iss, set_dongle_aprs_lasar,
                         set_dongle_auto_sat, set_dongle_orbcomm,
                         set_dongle_ism, set_dongle_pocsag, set_dongle_paused,
@@ -67,6 +68,7 @@ def _dongle_list():
                 "pocsag": bool(e.get("pocsag")),
                 "adsb": bool(e.get("adsb")),
                 "ism": bool(e.get("ism")),
+                "acars": bool(e.get("acars")),
                 "dab": bool(e.get("dab")),
                 "dab_channel": e.get("dab_channel") or "5C",
                 # the DAB block's RF frequency (dongle-card frequency line;
@@ -278,8 +280,10 @@ _WS_TOPICS = {
     'pocsag':       (5.0,  lambda p: pocsag.pocsag_status()),
     'pocsaglog':    (10.0, lambda p: pocsag.pocsag_log(_aislog_count(p))),
     'ism':          (5.0,  lambda p: ism.ism_status()),
+    'acars':        (5.0,  lambda p: acars.acars_status()),
     'dab':          (5.0,  lambda p: dab.dab_status()),
     'ismlog':       (10.0, lambda p: ism.ism_log(_aislog_count(p))),
+    'acarslog':     (10.0, lambda p: acars.acars_log(_aislog_count(p))),
     'adsb':         (5.0,  lambda p: adsb.adsb_status()),
     'adsblog':      (10.0, lambda p: adsb.adsb_log(_aislog_count(p))),
     'adsb_aircrafts': (30.0, lambda p: adsb.aircrafts_registry(include_recent=False)),
@@ -594,6 +598,9 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == '/ism.json':
             # ISM: decoded 433 MHz sensor registry + recent packets
             self._send_json(ism.ism_status(), code=200)
+        elif self.path == '/acars.json':
+            # ACARS: aircraft registry + recent messages
+            self._send_json(acars.acars_status(), code=200)
         elif self.path == '/dab.json':
             # DAB+: ensemble + services + DLS + MOT flags of the dongle
             # in the DAB+ role (welle-cli status, see decoding/dab.py)
@@ -686,6 +693,14 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 count = 200
             self._send_json(ism.ism_log(count), code=200)
+        elif self.path.startswith('/acarslog.json'):
+            # Newest-first tail of the persistent ACARS message log
+            query = self._query()
+            try:
+                count = int((query.get('count') or ['200'])[0])
+            except ValueError:
+                count = 200
+            self._send_json(acars.acars_log(count), code=200)
         elif self.path.startswith('/ism_history.json'):
             # Per-sensor time series for the ISM page hover graphs
             query = self._query()
@@ -762,6 +777,12 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Content-type', 'text/html; charset=utf-8')
             self.end_headers()
             self.wfile.write(ISM_HTML.encode())
+        elif self.path == '/acars' or self.path == '/acars.html':
+            # ACARS page: decoded aircraft datalink messages
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(ACARS_HTML.encode())
         elif self.path == '/dab' or self.path == '/dab.html':
             # DAB+ page: ensemble + programme info + MOT slideshow of the
             # dongle in the DAB+ role
@@ -1419,6 +1440,15 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             dev = (query.get('d') or [''])[0]
             on = (query.get('on') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
             ok = set_dongle_ism(dev, on)
+            self._send_json({'success': ok}, code=200 if ok else 404)
+        elif self.path.split('?')[0] == '/acars_dongle':
+            # Switch one dongle between satellite tracking and the ACARS
+            # aircraft-datalink role: /acars_dongle?d=<id>&on=1 parks it
+            # on 131.550 MHz and decodes the 2400 bps MSK messages.
+            query = self._query()
+            dev = (query.get('d') or [''])[0]
+            on = (query.get('on') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
+            ok = set_dongle_acars(dev, on)
             self._send_json({'success': ok}, code=200 if ok else 404)
         elif self.path.split('?')[0] == '/dab_dongle':
             # Switch one dongle between satellite tracking and the DAB+

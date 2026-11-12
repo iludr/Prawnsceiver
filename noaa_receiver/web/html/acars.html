@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NOAAh's CrabArk — ACARS Aircraft Messages</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; }
+#header { margin: 0 -15px 12px; }
+#toolbar { display: flex; gap: 15px; font-size: 0.85em; color: #888; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
+#toolbar label { cursor: pointer; }
+#toolbar select { background: #0f3460; color: #e0e0e0; border: 1px solid #4da6ff; border-radius: 3px; font-family: monospace; padding: 1px 4px; }
+#stats { color: #4da6ff; font-size: 0.9em; margin-bottom: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 0.85em; margin-bottom: 20px; }
+th { text-align: left; color: #888; border-bottom: 1px solid #0f3460; padding: 4px 6px; position: sticky; top: 0; background: #1a1a2e; }
+td { padding: 3px 6px; border-bottom: 1px solid #16213e; white-space: nowrap; }
+td.txt { white-space: normal; word-break: break-all; }
+tr:hover td { background: #16213e; }
+.t { color: #666; }
+.reg { color: #53d769; font-weight: bold; }
+.fid { color: #b39ddb; }
+.label { color: #f39c12; }
+.hex { color: #555; font-size: 0.75em; }
+.muted { color: #666; padding: 10px; }
+#acwrap h2 { font-size: 1.05em; color: #53d769; margin-bottom: 6px; font-weight: normal; }
+#acwrap h2 .cnt { color: #4da6ff; }
+</style>
+</head>
+<body>
+<div id="header">
+    <div class="head-left">
+        <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">
+        <div>
+            <h1>🛩 ACARS — Aircraft Datalink Messages</h1>
+            <div class="info">131.550 MHz · 2400 bps MSK · VHF airband</div>
+        </div>
+    </div>
+    <div class="head-right"><a href="/acars.json">live status (JSON)</a> &nbsp;·&nbsp; <a href="/acarslog.json">message log (JSON)</a></div>
+</div>
+<div id="toolbar">
+    <label><input type="checkbox" id="autorefresh" checked> auto-refresh (10 s)</label>
+    <span>show last</span>
+    <select id="count">
+        <option value="100">100</option>
+        <option value="200" selected>200</option>
+        <option value="500">500</option>
+        <option value="2000">2000</option>
+    </select>
+    <span>messages</span>
+</div>
+<div id="stats">Loading...</div>
+<div id="acwrap">
+    <h2>🛩 Aircraft heard — <span class="cnt" id="acount">&hellip;</span></h2>
+    <table>
+    <thead><tr>
+        <th>registration</th><th>flight</th><th>mode</th><th>last label</th>
+        <th>last message</th><th>last seen</th><th>msgs</th>
+    </tr></thead>
+    <tbody id="acrows"><tr><td colspan="7" class="muted">Loading aircraft...</td></tr></tbody>
+    </table>
+</div>
+<table>
+<thead><tr>
+    <th>time</th><th>reg</th><th>flight</th><th>label</th><th>id</th>
+    <th>no</th><th>text</th><th>hex</th>
+</tr></thead>
+<tbody id="rows"><tr><td colspan="8" class="muted">Loading ACARS log...</td></tbody>
+</table>
+<script src="/acars.js"></script>
+<script src="/nav.js"></script>
+</body>
+</html>
