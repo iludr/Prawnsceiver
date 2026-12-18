@@ -101,7 +101,7 @@ function bandFor(mhz) {
     return best;
 }
 function bandLabel(b) {
-    if (!b) return '<span style="color:#666;">no allocation data</span>';
+    if (!b) return '<span class="value-empty">no allocation data</span>';
     const fmt = (v) => (+v.toFixed(3)) + ' MHz';
     return `${b.name} <span class="band-range">(${fmt(b.lo)}–${fmt(b.hi)})</span>`;
 }
@@ -132,6 +132,7 @@ const BAND_PRESETS = [
 ];
 function buildBandJump() {
     const sel = document.getElementById('band-jump');
+    sel.replaceChildren();
     const opt = document.createElement('option');
     opt.value = '';
     opt.textContent = '📶 Jump to a band…';
@@ -149,7 +150,12 @@ async function bandJump() {
     const val = sel.value;
     if (val === '') return;
     if (val === 'auto') {
-        try { await fetch('/tune?f=auto'); toast('🛰 Satellite tracking resumed'); } catch (e) {}
+        try {
+            const res = await fetch('/tune?f=auto');
+            const data = await res.json();
+            if (res.ok && data.success) toast('Satellite tracking resumed');
+            else toast('Auto tune failed: ' + (data.error || res.status), true);
+        } catch (e) { toast('Auto tune failed: receiver unreachable', true); }
         sel.value = '';
         return;
     }
@@ -173,7 +179,8 @@ async function bandJump() {
                     .map(d => fetch('/tune_dongle?d=' + encodeURIComponent(d.id) + '&f=auto')));
             } catch (e) { /* dongles.json unreachable — overrides survive */ }
             const b = bandFor(mhz);
-            toast(`Tuned all dongles to ${mhz.toFixed(4)} MHz — ${b ? b.name : 'unknown band'} · 🛰 Auto on this menu resumes tracking`);
+            toast(`Tuned all dongles to ${mhz.toFixed(4)} MHz — ${b ? b.name : 'unknown band'} · Auto on this menu resumes tracking`);
+            sel.value = '';
         }
     } catch (e) {
         toast('Tune failed: receiver unreachable', true);

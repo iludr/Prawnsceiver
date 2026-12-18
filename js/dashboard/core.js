@@ -77,6 +77,7 @@ function escHtml(s) {
 function toast(msg, isError) {
     const t = document.getElementById('toast');
     t.textContent = msg;
+    t.setAttribute('role', isError ? 'alert' : 'status');
     t.className = 'show' + (isError ? ' error' : '');
     clearTimeout(toast._timer);
     toast._timer = setTimeout(() => { t.className = ''; }, 4000);

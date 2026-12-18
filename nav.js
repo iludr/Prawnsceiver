@@ -98,20 +98,36 @@
     btn.type = 'button';
     btn.title = 'Jump to…';
     btn.setAttribute('aria-label', 'Site menu');
+    btn.setAttribute('aria-controls', 'nav-panel');
     btn.setAttribute('aria-expanded', 'false');
     for (var i = 0; i < 3; i++) btn.appendChild(document.createElement('span'));
 
     var panel = document.createElement('nav');
     panel.id = 'nav-panel';
+    panel.setAttribute('aria-label', 'Site navigation');
 
     var lightbox = document.createElement('div');
     lightbox.id = 'nav-lightbox';
+    lightbox.setAttribute('role', 'dialog');
+    lightbox.setAttribute('aria-modal', 'true');
+    lightbox.setAttribute('aria-label', 'Full-size image viewer');
+    lightbox.setAttribute('aria-hidden', 'true');
+    lightbox.tabIndex = -1;
     var lbImg = document.createElement('img');
     lightbox.appendChild(lbImg);
-    lightbox.addEventListener('click', function () {
+    function openLightbox(src, alt) {
+        lbImg.src = src;
+        lbImg.alt = alt;
+        lightbox.style.display = 'flex';
+        lightbox.setAttribute('aria-hidden', 'false');
+        lightbox.focus();
+    }
+    function closeLightbox() {
         lightbox.style.display = 'none';
+        lightbox.setAttribute('aria-hidden', 'true');
         lbImg.removeAttribute('src');
-    });
+    }
+    lightbox.addEventListener('click', closeLightbox);
 
     PAGES.forEach(function (p) {
         var a = document.createElement('a');
@@ -127,9 +143,7 @@
                 // do NOT follow the menu link around it
                 e.preventDefault();
                 e.stopPropagation();
-                lbImg.src = prefix + p[4];
-                lbImg.alt = p[2] + ' (full size)';
-                lightbox.style.display = 'flex';
+                openLightbox(prefix + p[4], p[2] + ' (full size)');
             });
             a.appendChild(img);
         }
@@ -159,9 +173,13 @@
     panel.addEventListener('click', function (e) { e.stopPropagation(); });
     document.addEventListener('click', close);
     document.addEventListener('keydown', function (e) {
+        if (e.key === 'Tab' && lightbox.style.display === 'flex') {
+            e.preventDefault();
+            lightbox.focus();
+        }
         if (e.key === 'Escape') {
-            lightbox.style.display = 'none';
-            lbImg.removeAttribute('src');
+            closeLightbox();
+            if (panel.classList.contains('open')) btn.focus();
             close();
         }
     });
@@ -196,9 +214,7 @@
             headImg.style.cursor = 'zoom-in';
             headImg.addEventListener('click', function (e) {
                 e.preventDefault();
-                lbImg.src = prefix + current[4];
-                lbImg.alt = current[2] + ' (full size)';
-                lightbox.style.display = 'flex';
+                openLightbox(prefix + current[4], current[2] + ' (full size)');
             });
         }
     }

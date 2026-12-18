@@ -8,7 +8,7 @@
 const LIVE_IMAGE_ENABLED = false;
 if (!LIVE_IMAGE_ENABLED) {
     const lip = document.getElementById('liveimg-panel');
-    if (lip) lip.style.display = 'none';
+    if (lip) lip.hidden = true;
 }
 // ---------- Live image renderer (ISS Robot 36) ----------
 // Decodes the /live.wav FM-demod audio in the browser and paints the
@@ -295,6 +295,8 @@ function liDecodeR36Line(start, y) {
 // ---- lifecycle ----
 function liveImgStart(mode) {
     liveImg.active = true;
+    document.getElementById('liveimg-panel').hidden = false;
+    document.getElementById('track-section').classList.add('live-image-on');
     liveImg.gen++;
     liveImg.mode = 'sstv';
     document.getElementById('liveimg-mode').textContent = 'ISS Robot 36';
@@ -310,6 +312,7 @@ function liveImgStart(mode) {
 
 function liveImgStop() {
     liveImg.active = false;
+    document.getElementById('track-section').classList.remove('live-image-on');
     liStatus('pass ended');
     if (liAbort) { try { liAbort.abort(); } catch (e) {} }
 }
