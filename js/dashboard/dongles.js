@@ -1137,6 +1137,28 @@ function updateDongleCard(d) {
         audioBtnTxt = '⏹ Stop Audio';
     }
     if (c.audioBtn._last !== audioBtnTxt) { c.audioBtn._last = audioBtnTxt; c.audioBtn.textContent = audioBtnTxt; }
+    // Audio recording finished → download the WAV automatically (same
+    // pattern as the raw-IQ zip above). Covers every stop path — button,
+    // cap, retune, worker death — since they all clear the flag and set
+    // audio_rec_done in the same status update.
+    const _wasAudio = c._prevAudioRec;
+    c._prevAudioRec = audioOn;
+    if (_wasAudio === true && !audioOn) {
+        c._audioRecWait = Date.now() + 120000;
+    }
+    if (c._audioRecWait && !audioOn && d.audio_rec_done
+        && d.audio_rec_done !== c._lastAudioRecDone) {
+        c._audioRecWait = 0;
+        c._lastAudioRecDone = d.audio_rec_done;
+        const a = document.createElement('a');
+        a.href = d.audio_rec_done;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        toast('\uD83C\uDF99 ' + d.audio_rec_done.split('/').pop() + ' \u2014 download started');
+    } else if (c._audioRecWait && Date.now() > c._audioRecWait) {
+        c._audioRecWait = 0;    // file never appeared (write failed?)
+    }
     // Raw recording finished → wait for the zip, then download
     // it automatically (the server builds it a few seconds
     // after the stop; the wait also covers the retune and

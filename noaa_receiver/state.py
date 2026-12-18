@@ -3,6 +3,7 @@
 Other modules access this state as `state.foo` (attribute access on this
 module object), which avoids `global` declarations entirely.
 """
+import os
 import threading
 import time
 from collections import deque
@@ -116,6 +117,7 @@ def audio_rec_stop(did):
         try:
             rec['wav'].close()
             dur = time.time() - rec['start_ts']
+            audio_rec_done[did] = os.path.basename(rec['path'])
             log_console(f"🎙 Audio recording stopped (dongle {did}): "
                         f"{rec['path']} ({dur:.0f}s)")
         except Exception as e:
@@ -178,6 +180,10 @@ manual_recording = {}
 # "start_ts": ..., "tuned_hz": ...} — written via push_live_audio.
 manual_audio_recording = {}
 audio_rec_files = {}
+# Last FINISHED audio recording per dongle (basename of the WAV) — set by
+# audio_rec_stop, exposed via dongles.json so the dashboard auto-downloads
+# the file as soon as a recording ends (same pattern as manual_zip).
+audio_rec_done = {}
 # Two satellite tracking modes (2026-10-25: they replace the single
 # auto-tracking mode). Every dongle carries a sat_mode ('meteor' or 'iss')
 # and follows ONLY the passes of that satellite family: the scheduler runs

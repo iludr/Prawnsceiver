@@ -118,6 +118,10 @@ def _dongle_list():
                 "audio_rec_since": state.manual_audio_recording.get(did),
                 "audio_rec_file": (os.path.basename(state.audio_rec_files[did]["path"])
                                    if did in state.audio_rec_files else None),
+                # finished audio recording, as a download URL — the
+                # dashboard auto-downloads it when the flag clears
+                "audio_rec_done": (('/audio_rec/' + state.audio_rec_done[did])
+                                   if did in state.audio_rec_done else None),
                 "wav": os.path.basename(e["wav_path"]) if e["wav_path"] else None,
                 "correction_hz": e.get("correction", 0),
                 "correction_src": e.get("correction_src", "none"),
@@ -918,6 +922,36 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Content-Length', str(os.path.getsize(zpath)))
             self.end_headers()
             with open(zpath, 'rb') as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        elif self.path.startswith('/audio_rec/'):
+            # Finished manual AUDIO recording WAVs (dashboard Record Audio
+            # button): auto-downloaded by the dashboard as soon as a
+            # recording ends. One sanitized path segment, no traversal;
+            # local capture dir first, then the archive share.
+            from urllib.parse import unquote
+            filename = unquote(self.path[11:]).split('?', 1)[0]
+            if '..' in filename or '/' in filename or \
+                    not filename.startswith('Audio_') or not filename.endswith('.wav'):
+                self.send_response(400)
+                self.end_headers()
+                return
+            fpath = recording_path(filename)
+            if not os.path.isfile(fpath):
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b'Audio recording not found')
+                return
+            self.send_response(200)
+            self.send_header('Content-type', 'audio/wav')
+            self.send_header('Content-Disposition',
+                             'attachment; filename="%s"' % filename)
+            self.send_header('Content-Length', str(os.path.getsize(fpath)))
+            self.end_headers()
+            with open(fpath, 'rb') as f:
                 while True:
                     chunk = f.read(1 << 20)
                     if not chunk:

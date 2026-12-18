@@ -63,7 +63,9 @@ assert radio.set_manual_audio_recording(DID, False) is True
 assert DID not in state.manual_audio_recording
 assert DID not in state.audio_rec_files
 assert frames(rec['path']) == 2 * 2400, frames(rec['path'])
-print("3 push_live_audio feeds the WAV, stop finalizes: OK")
+# the finished file is published for the dashboard auto-download
+assert state.audio_rec_done.get(DID) == os.path.basename(rec['path'])
+print("3 push_live_audio feeds the WAV, stop finalizes + publishes: OK")
 
 # 4) worker processes must NOT write (they forward via audio_hook):
 #    a recording fed only while is_worker stays empty
@@ -89,6 +91,7 @@ state.push_live_audio(entry, PCM)
 assert DID not in state.manual_audio_recording, "cap must auto-stop the recording"
 assert DID not in state.audio_rec_files
 assert frames(rec3['path']) == 0
+assert state.audio_rec_done.get(DID) == os.path.basename(rec3['path']), "cap stop must publish the file too"
 state.AUDIO_REC_MAX_SECS = 1800
 print("6 cap auto-stop: OK")
 
