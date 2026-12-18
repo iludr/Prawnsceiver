@@ -1,0 +1,138 @@
+/* Prawnsceiver dashboard styles — extracted from index.html */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+        :root { --sidebar-width: 280px; }
+        body { font-family: monospace; font-size: 17px; background: #1a1a2e; color: #e0e0e0; display: flex; flex-direction: column; height: 100vh; }
+        #pass-banner { padding: 10px 20px; text-align: center; font-size: 1em; font-weight: bold; transition: background 0.5s; flex-shrink: 0; }
+        .pass-idle { background: #0f3460; color: #888; }
+        .pass-active { background: #1a4a2e; color: #53d769; animation: pulse 2s infinite; }
+        .pass-soon { background: #4a3a1e; color: #f39c12; }
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.7; } }
+        #waterfall-section { padding: 12px 15px; border-bottom: 2px solid #0f3460; flex-shrink: 0; }
+        #waterfall-section h2 { color: #53d769; font-size: 1em; margin-bottom: 6px; }
+        /* One container per dongle: waterfall column + control card side by
+           side, collapsed together with the button in the block header */
+        .dongle-block-body { display: flex; gap: 12px; align-items: stretch; }
+        .dongle-block-wf { flex: 1; min-width: 0; }
+        .dongle-block-card { width: var(--sidebar-width); flex-shrink: 0; display: flex; flex-direction: column; }
+        .wf-block-collapsed .dongle-block-body { display: none; }
+        .wf-freq-labels { display: flex; justify-content: space-between; font-size:0.85em; color: #666; margin-top: 3px; }
+        .wf-canvas { width: 100%; height: 300px; background: #000; border: 1px solid #0f3460; border-radius: 4px; image-rendering: pixelated; }
+        /* Time gutter left of each waterfall, scrolled in sync with the data */
+        .wf-time { width: 54px; flex-shrink: 0; background: #000; border: 1px solid #0f3460; border-radius: 4px; }
+        /* Per-dongle collapse: one toggle hides the dongle's waterfall AND
+           its sidebar card together */
+        .wf-block-row { display: flex; gap: 4px; align-items: flex-start; }
+        .wf-collapse-btn { background: none; border: 1px solid #0f3460; color: #a8b8d8; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.85em; padding: 0 7px; margin-left: 8px; transition: transform 0.2s; }
+        .wf-collapse-btn:hover { border-color: #53d769; color: #53d769; }
+        .wf-collapse-btn.collapsed { transform: rotate(-90deg); }
+        /* Contact-style satellite info card next to the polar view:
+           compact, fixed width — does not stretch with the page */
+        .sat-card { background: #16213e; border: 1px solid #0f3460; border-radius: 6px; padding: 10px; font-size: 0.9em; }
+        .sat-card-head { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
+        .sat-card-head img { width: 64px; height: 64px; object-fit: cover; border-radius: 4px; border: 1px solid #0f3460; flex-shrink: 0; }
+        .sat-name { color: #53d769; font-weight: bold; font-size: 1.15em; }
+        .sat-sub { color: #888; font-size: 0.85em; margin-top: 1px; }
+        .sat-tx { max-height: 128px; overflow-y: auto; }
+        .sat-tx-row { padding: 2px 0; color: #a8b8d8; border-top: 1px solid rgba(15, 52, 96, 0.5); font-size: 0.85em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .wf-spec { width: 100%; height: 110px; background: #000; border: 1px solid #0f3460; border-radius: 4px; margin-top: 4px; }
+        .wf-controls { flex: 0 0 150px; background: #0f1e3a; border: 1px solid #0f3460; border-radius: 4px; padding: 6px 8px; font-size: 0.75em; color: #a8b8d8; }
+        .wf-controls .ctl { margin-bottom: 7px; }
+        .wf-controls .ctl-row { display: flex; justify-content: space-between; }
+        .wf-controls input[type=range] { width: 100%; accent-color: #53d769; height: 14px; }
+        .wf-controls .ctl-val { color: #53d769; font-family: monospace; }
+        .wf-controls button { width: 100%; margin-top: 2px; padding: 2px; background: #16213e; color: #a8b8d8; border: 1px solid #0f3460; border-radius: 3px; cursor: pointer; }
+        #container { display: flex; flex: 1; min-height: 300px; }
+        #main-panel { flex: 1; overflow-y: auto; padding: 12px 15px; }
+        /* The panel's 15px+15px padding and 2px border sit inside its box, so
+           they are added on top of --sidebar-width: the .status-item boxes end
+           up the same 280px wide as the dongle cards, not 32px narrower */
+        #status-panel { width: calc(var(--sidebar-width) + 32px); background: #16213e; padding: 12px 15px; border-left: 2px solid #0f3460; overflow-y: auto; flex-shrink: 0; }
+        #status-panel.collapsed { width: auto; }
+        #status-panel.collapsed #status-items { display: none; }
+        /* Dark slim scrollbars that belong visually to the panel they sit in */
+        * { scrollbar-width: thin; scrollbar-color: #0f3460 transparent; }
+        *::-webkit-scrollbar { width: 8px; height: 8px; }
+        *::-webkit-scrollbar-thumb { background: #0f3460; border-radius: 4px; }
+        *::-webkit-scrollbar-track { background: transparent; }
+        .section-title { color: #53d769; font-size: 1em; margin-bottom: 8px; margin-top: 12px; }
+        .section-title:first-child { margin-top: 0; }
+        .panel-head { display: flex; align-items: center; justify-content: space-between; }
+        .panel-toggle { background: #0f3460; color: #53d769; border: 1px solid #53d769; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.85em; padding: 1px 9px; transition: transform 0.2s; }
+        .collapsed .panel-toggle { transform: rotate(-90deg); }
+        /* Pass rows: grid columns stretch the full panel width; the satellite
+           name and time cells grow so the row has no dead space on the right */
+        .pass-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1.2fr) 54px minmax(0, 90px) minmax(64px, auto); gap: 4px 10px; align-items: center; padding: 8px 10px; margin-bottom: 5px; background: #0f3460; border-radius: 4px; border-left: 3px solid #444; }
+        .pass-row.next { border-left-color: #f39c12; background: #1a2a4e; }
+        .pass-row.active { border-left-color: #53d769; background: #1a3a2e; animation: pulse 2s infinite; }
+        .pass-row.high { border-left-color: #53d769; }
+        .pass-row.medium { border-left-color: #f39c12; }
+        .pass-row.low { border-left-color: #e74c3c; }
+        .pass-mode { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid; border-radius: 3px; font-size: 0.8em; font-weight: bold; vertical-align: middle; }
+        .pass-mode.m-lrpt { color: #f39c12; border-color: #f39c12; }
+        .pass-mode.m-sstv { color: #a8b8d8; border-color: #888; }
+        .pass-mode.tx-dead { color: #e74c3c; border-color: #e74c3c; }
+        .pass-sat { font-weight: bold; font-size:1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .pass-time { font-size:1em; color: #a8b8d8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .pass-alt { font-size:1em; text-align: right; }
+        .pass-freq { font-size:0.9em; color: #888; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .pass-countdown { font-size:0.95em; color: #f39c12; font-weight: bold; text-align: right; }
+
+        /* AIS ship table (Danube traffic) */
+        .ais-row { display: grid; grid-template-columns: minmax(0, 1.6fr) 64px 74px minmax(0, 1.1fr) minmax(0, 90px) 58px; gap: 4px 10px; align-items: center; padding: 6px 10px; margin-bottom: 4px; background: #0f3460; border-radius: 4px; border-left: 3px solid #4da6ff; }
+        .ais-row .ais-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ais-row .ais-sub { font-size: 0.8em; color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ais-row .ais-val { font-size: 0.9em; color: #a8b8d8; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ais-row .ais-pos { font-size: 0.85em; text-align: right; }
+        .ais-row .ais-pos a { color: #4da6ff; text-decoration: none; }
+        .ais-stats { color: #888; font-size: 0.85em; margin: 6px 0; }        .orbcomm-row { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 64px 84px 84px 74px; gap: 4px 10px; align-items: center; padding: 6px 10px; margin-bottom: 4px; background: #0f3460; border-radius: 4px; border-left: 3px solid #b39ddb; }
+        .orbcomm-row .ais-name { font-weight: bold; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .orbcomm-row .ais-sub { font-size: 0.8em; color: #888; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .orbcomm-row .ais-val { font-size: 0.9em; color: #a8b8d8; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .orbcomm-row .ais-pos { font-size: 0.85em; text-align: right; }
+        .orbcomm-row .ais-pos a { color: #b39ddb; text-decoration: none; }        .status-item { margin-bottom: 8px; padding: 6px 8px; background: #0f3460; border-radius: 4px; }
+        .status-label { color: #888; font-size:0.85em; }
+        .status-value { color: #e0e0e0; font-size:1em; margin-top: 2px; }
+        .indicator { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
+        .green { background: #2ecc71; }
+        .red { background: #e74c3c; }
+        .yellow { background: #f39c12; }
+        .signal-bar { width: 100%; height: 6px; background: #0f3460; border-radius: 3px; margin-top: 4px; overflow: hidden; }
+        .signal-fill { height: 100%; background: #53d769; border-radius: 3px; transition: width 0.3s; }
+        .countdown-big { font-size: 1.2em; font-weight: bold; color: #f39c12; }
+        .btn-solid { padding: 3px 8px; background: #53d769; color: #1a1a2e; border: none; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; }
+        .btn-solid:hover { background: #3eb852; }
+        .btn-outline { padding: 3px 10px; background: #0f3460; color: #53d769; border: 1px solid #53d769; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; }
+        .btn-outline:hover { background: #16294e; }
+        .num-input { width: 75px; background: #0f3460; border: 1px solid #53d769; color: #e0e0e0; border-radius: 3px; padding: 3px; font-family: monospace; font-size: 0.95em; }
+        /* Hover cursor layer over each waterfall block: dotted line + the
+           frequency under the pointer (click tunes the dongle) */
+        .wf-hover { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .wf-wrap { cursor: crosshair; }
+        #conn-banner { display: none; padding: 8px 20px; text-align: center; background: #4a1e1e; color: #e74c3c; font-weight: bold; flex-shrink: 0; }
+        /* Band jump dropdown in the header */
+        .band-select { background: #0f3460; color: #53d769; border: 1px solid #53d769; border-radius: 3px; padding: 3px; font-family: monospace; font-size: 0.85em; max-width: 300px; cursor: pointer; }
+        /* Dongle picker: one row, one height — select, inputs and buttons line up exactly */
+        #add-dongle-box select, #add-dongle-box input, #add-dongle-box button { height: 30px; font-size: 0.9em; }
+        #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(20px); background: #16213e; color: #e0e0e0; border: 1px solid #53d769; border-radius: 4px; padding: 8px 14px; font-size: 0.9em; opacity: 0; transition: opacity 0.25s, transform 0.25s; pointer-events: none; z-index: 2000; max-width: 90vw; }
+        #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+        #toast.error { border-color: #e74c3c; }
+        /* Mobile: stack the columns, let the page scroll naturally and keep
+           the waterfall full-width (sidebars collapse via their toggles) */
+        @media (max-width: 860px) {
+            body { height: auto; min-height: 100vh; }
+            .dongle-block-body { flex-direction: column; }
+            .dongle-block-card { width: 100%; }
+            #container { flex-direction: column; }
+            #main-panel { overflow-y: visible; }
+            #status-panel { width: 100%; border-left: none; border-top: 2px solid #0f3460; overflow-y: visible; }
+            #header { flex-wrap: wrap; gap: 8px; }
+            #header .info { display: none; }
+        }
+        @media (max-width: 560px) {
+            body { font-size: 15px; }
+            /* drop the frequency column so the grid fits narrow screens */
+            .pass-row { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 48px minmax(56px, auto); }
+            .pass-freq { display: none; }
+        }
+    /* military planes blink on the ADS-B mini map */
+@keyframes prawn-milblink { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }

@@ -1,3 +1,6 @@
+(function () {
+    'use strict';
+
         const startTime = Date.now();
         let tleInfo = null;
         // TLE sync progress bar state: ms timestamp of the last accepted
@@ -152,7 +155,7 @@
             { label: '📻 FM broadcast radio → 98.0 MHz', f: 98.0 },
             { label: '🚒 BOS 4 m fire/police (analog) → 85.5 MHz', f: 85.5 },
             { label: '✈ Airband voice AM (guard) → 121.5 MHz', f: 121.5 },
-            { label: '🛰 Meteor LRPT downlink → 137.9125 MHz', f: 137.9125 },
+            { label: '🛰 Meteor LRPT downlink → 137.9 MHz', f: 137.9 },
             { label: '📡 APRS packet radio (DL) → 144.8 MHz', f: 144.8 },
             { label: '📻 2 m amateur FM calling → 145.5 MHz', f: 145.5 },
             { label: '🚢 Marine VHF Ch 16 → 156.8 MHz', f: 156.8 },
@@ -1012,7 +1015,7 @@
             } else {
                 const host = document.getElementById('add-dongle-host').value.trim();
                 const port = document.getElementById('add-dongle-port').value.trim();
-                if (!host || !port) { toast('Enter the rtl_tcp server IP and port (e.g. 192.168.3.65:1234)', true); return; }
+                if (!host || !port) { toast('Enter the rtl_tcp server IP and port (e.g. 192.168.3.146:1234)', true); return; }
                 q = 'host=' + encodeURIComponent(host) + '&port=' + encodeURIComponent(port);
             }
             try {
@@ -2835,11 +2838,6 @@
             c.listenBtn.style.color = (liveAudioOn === d.id) ? '#1a1a2e' : '#53d769';
         }
 
-        function escHtml(s) {
-            return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
-                            .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        }
-
         // ---------- SatNOGS DB info card for the active pass ----------
         // Fetched once per pass via the server-side proxy (the DB API has
         // no CORS headers); cached server-side for a day per satellite.
@@ -3717,7 +3715,7 @@
         // Power state — shared by the /power.json fallback poll and the
         // WS 'power' topic push; hidden on hosts without any battery.
         // Besides the receiver host's own batteries (notebook) this shows
-        // the PiSugar battery of the TCP dongle hosts — the Raspberry Pi
+        // the PiSugar battery of the TCP dongle hosts
         // running prawntenna, probed on port 8422 by the receiver.
         function applyPower(data) {
             const el = document.getElementById('power-status');
@@ -3961,3 +3959,5 @@
                 lbImg.src = '/prawnceiver.jpg';
             });
         })();
+
+})();
