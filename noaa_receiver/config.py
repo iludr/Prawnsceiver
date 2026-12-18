@@ -168,10 +168,10 @@ ISM_CENTER_HZ = 433_920_000
 # ACARS aircraft datalink (see decoding/acars.py): a dongle in the ACARS
 # role parks here and decodes the 2400 bps MSK downlink messages
 # (acarsdec-compatible framing). 131.550 MHz is the primary channel
-# worldwide; in Europe 131.725 MHz is the primary and 131.525 / 136.750 /
-# 136.900 / 131.850 MHz are secondary ("new European") channels — we
-# park on 136.900 MHz, the one heard locally.
-ACARS_CENTER_HZ = 136_900_000
+# worldwide but Pacific-heavy; in Europe/Germany 131.725 MHz is the
+# primary channel (136.750 / 136.900 / 136.925 / 131.850 are secondary)
+# — parked on 131.725 since 2026-11-24 after 136.900 stayed silent.
+ACARS_CENTER_HZ = 131_725_000
 # Rolling decoded-message log (acars_messages table), trimmed by ts
 ACARS_LOG_KEEP_HOURS = 72
 
@@ -279,6 +279,12 @@ ORBCOMM_LOG_KEEP_HOURS = 72
 # (compact position reporting) and velocity. One dongle role like
 # AIS/POCSAG, switched from the dashboard.
 ADSB_CENTER_HZ = 1_090_000_000
+# Every dongle in the ADS-B role is fed by its own readsb instance (see
+# noaa_receiver/decoding/adsb_readsb.py) instead of the homegrown
+# envelope demodulator — readsb decodes better and the per-dongle rtl_tcp
+# bridge keeps up with 2.4 Msps where the in-process decoder could not.
+# Set False to fall back to the internal decoder (adsb_capture_thread).
+ADSB_VIA_READSB = True
 # Rolling decoded-message log (adsb_messages table), trimmed by ts
 ADSB_LOG_KEEP_HOURS = 72
 # Persistent registry of every aircraft ever received (adsb_aircrafts

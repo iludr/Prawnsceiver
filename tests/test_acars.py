@@ -151,7 +151,7 @@ assert len(out) == 1, out
 m = out[0]
 assert m["reg"] == "D-ABUF" and m["fid"] == "DE0252", m
 assert m["text"] == "/EGKK.TI2 HELLO WORLD", m
-assert m["freq_mhz"] == 136.9, m
+assert m["freq_mhz"] == 131.725, m
 print("6. end-to-end IQ -> message OK:", m["reg"], m["fid"], repr(m["text"]),
       "snr", m["snr"])
 
@@ -173,7 +173,7 @@ handle_message(dict(m))
 handle_message(dict(m, reg="F-GSPZ", fid="AF0940", text="SECOND"))
 st = acars_status()
 assert st["enabled"] and st["dongle"] == "test:1"
-assert st["freq_mhz"] == 136.9
+assert st["freq_mhz"] == 131.725
 regs = {a["reg"] for a in st["aircraft"]}
 assert regs == {"D-ABUF", "F-GSPZ"}, regs
 assert len(st["recent"]) == 2
