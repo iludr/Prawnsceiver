@@ -862,6 +862,7 @@ def ais_capture_thread(did):
                 # button one dongle alternates between the roles, so its
                 # daemon can be on a satellite frequency right now
                 _rtl_tcp_set(sock, RTL_TCP_SET_FREQ, tune)
+                entry['tuned_hz'] = tune - SDR_OFFSET_HZ
                 entry["sock"] = sock
                 entry["connected"] = True
                 entry["tuner"] = TUNER_NAMES.get(tuner_type, f"rtl_tcp type {tuner_type}")

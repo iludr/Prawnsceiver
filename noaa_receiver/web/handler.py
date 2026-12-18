@@ -38,7 +38,7 @@ from ..sdr.radio import (add_dongle, remove_dongle, set_dongle_adsb,
                         set_dongle_dab, set_dongle_gain_auto,
                         set_dongle_sat_mode, set_manual_recording,
                         set_dongle_direct_sample, set_dongle_bias_tee,
-                        usb_dongles)
+                        usb_dongles, manager_dongle_list)
 
 def _dongle_list():
     """Dongle descriptors for status/dongles.json: primary first, then stable
@@ -59,6 +59,8 @@ def _dongle_list():
                 "tuner": e["tuner"],
                 "usb_name": e.get("usb_name"),
                 "usb_serial": e.get("usb_serial"),
+                "antenna_form": e.get("antenna_form"),
+                "antenna_tuned_mhz": e.get("antenna_tuned_mhz"),
                 "primary": e["primary"],
                 "ais": bool(e.get("ais")),
                 "orbcomm": bool(e.get("orbcomm")),
@@ -99,6 +101,9 @@ def _dongle_list():
                 "wav": os.path.basename(e["wav_path"]) if e["wav_path"] else None,
                 "correction_hz": e.get("correction", 0),
                 "correction_src": e.get("correction_src", "none"),
+                # actual channel frequency the capture thread last tuned
+                # this dongle to (None until the first connect)
+                "tuned_mhz": round(e["tuned_hz"] / 1e6, 4) if e.get("tuned_hz") else None,
                 "manual_frequency_mhz": round(state.manual_dongle_freq[did] / 1e6, 4) if did in state.manual_dongle_freq else None,
                 "manual_bw_khz": round(state.manual_dongle_bw[did] / 1000.0, 3) if did in state.manual_dongle_bw else None,
                 "manual_mode": state.manual_dongle_mode.get(did),
@@ -531,6 +536,21 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             # (device index + name + serial) - feeds the header's
             # add-dongle picker and its refresh button
             self._send_json({'dongles': usb_dongles()}, code=200)
+        elif self.path.split('?')[0] == '/prawntenna_dongles':
+            # Dongles currently attached to a prawntenna host, for the
+            # header's "add via prawntenna" picker:
+            # /prawntenna_dongles?host=192.168.3.146 — queries the manager
+            # API (port 8080) on that host; each entry carries the antenna
+            # form + tuned frequency from the /antenna_form, /antenna_tuned
+            # endpoints when the manager serves them
+            query = self._query()
+            host = (query.get('host') or query.get('ip') or [''])[0].strip()
+            if not host:
+                self._send_json({'success': False,
+                                 'error': 'missing host'}, code=400)
+                return
+            self._send_json({'success': True, 'host': host,
+                             'dongles': manager_dongle_list(host)}, code=200)
         elif self.path == '/power.json':
             # Host power state (own batteries + the dongle hosts'
             # PiSugar batteries) - see _power_data()

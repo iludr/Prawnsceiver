@@ -1,8 +1,8 @@
 """ACARS (Aircraft Communications Addressing and Reporting System) —
 a dongle role like ISM/POCSAG.
 
-A dongle in the ACARS role parks on config.ACARS_CENTER_HZ (136.900 MHz,
-the primary VHF ACARS channel worldwide) and decodes the 2400 bps MSK
+A dongle in the ACARS role parks on config.ACARS_CENTER_HZ (131.725 MHz,
+the primary VHF ACARS channel in Europe) and decodes the 2400 bps MSK
 downlink messages aircraft send on the airband.
 
 References (checked 2026-11-12): acarsdec by T. Leconte
@@ -404,8 +404,8 @@ def acars_capture_thread(did):
     """rtl_tcp/rtl_sdr connection + ACARS decoding for a dongle switched
     to the ACARS role. Mirrors the ISM capture thread's connection
     lifecycle (handshake, gain, reconnect with backoff, role handover);
-    the IQ stream is AM-envelope/MSK-demodulated on 136.900 MHz and
-    every CRC-valid message decoded (see AcarsDecoder)."""
+    the IQ stream is AM-envelope/MSK-demodulated on config.ACARS_CENTER_HZ
+    and every CRC-valid message decoded (see AcarsDecoder)."""
     from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db,
                              push_wf_row, live_audio_demod,
                              _kill_rtl_sdr, _rtl_tcp_connect,
@@ -463,6 +463,7 @@ def acars_capture_thread(did):
                 sock, tuner_type, _g = _rtl_tcp_connect(
                     entry["host"], entry["port"], gain_db)
                 _rtl_tcp_set(sock, RTL_TCP_SET_FREQ, tune)
+                entry['tuned_hz'] = tune - SDR_OFFSET_HZ
                 entry["sock"] = sock
                 entry["connected"] = True
                 entry["tuner"] = TUNER_NAMES.get(tuner_type,

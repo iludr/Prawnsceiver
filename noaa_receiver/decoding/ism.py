@@ -480,6 +480,7 @@ def ism_capture_thread(did):
                 sock, tuner_type, _g = _rtl_tcp_connect(
                     entry["host"], entry["port"], gain_db)
                 _rtl_tcp_set(sock, RTL_TCP_SET_FREQ, tune)
+                entry['tuned_hz'] = tune - SDR_OFFSET_HZ
                 entry["sock"] = sock
                 entry["connected"] = True
                 entry["tuner"] = TUNER_NAMES.get(tuner_type,

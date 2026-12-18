@@ -90,7 +90,7 @@ def main():
 
     # Decode results go to the MASTER (single DB writer + live registries
     # the web API serves): patch the module-level handlers to forward.
-    from ..decoding import acars, adsb, ais, aprs, orbcomm, pocsag, ism
+    from ..decoding import acars, adsb, adsb_readsb, ais, aprs, orbcomm, pocsag, ism
 
     def _fwd(mod_name, fn):
         def wrapper(*args, **kwargs):
@@ -235,6 +235,7 @@ def main():
                         "connected": bool(entry.get('connected')),
                         "tuner": entry.get('tuner'),
                         "signal": entry.get('signal', 0.0),
+                        "tuned_hz": entry.get('tuned_hz'),
                         "last_data": entry.get('last_data', 0.0),
                         "correction": entry.get('correction', 0),
                         "correction_src": entry.get('correction_src'),
@@ -245,7 +246,10 @@ def main():
                         "manual_zip": entry.get('manual_zip'),
                     }
                 extra = {}
-                if entry.get('adsb'):
+                # a readsb-backed ADS-B dongle has no demod in this worker
+                # (readsb owns the IQ) — do not clobber the master's
+                # aggregated readsb stats with the worker's empty dict
+                if entry.get('adsb') and not adsb_readsb.is_readsb_dongle(did):
                     extra['adsb_stats'] = dict(state.adsb_stats or {})
                 if entry.get('pocsag'):
                     with state.pocsag_lock:
