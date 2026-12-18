@@ -161,8 +161,10 @@ AUDIO_REC_MAX_SECS = 1800
 
 # ---- Live transcription (dashboard "Transcribe" toggle) ----
 # Backend: Mistral realtime transcription API by default (WSS + Bearer
-# key, input_audio.append chunks, transcript events back). A self-hosted
-# Voxtral service later = just point TRANSCRIBER_URL at it (same
+# key; client sends session.update then input_audio.append chunks of
+# ~100 ms s16 mono PCM, receives transcription.text.delta pieces as the
+# audio flows and transcription.done after input_audio.end). A self-
+# hosted Voxtral service later = just point TRANSCRIBER_URL at it (same
 # protocol). DISABLED unless MISTRAL_API_KEY is set — env only, never
 # committed. Audio tap runs in the MASTER process (push_live_audio hook).
 TRANSCRIBER_URL = os.environ.get("TRANSCRIBER_URL") or \
@@ -170,12 +172,23 @@ TRANSCRIBER_URL = os.environ.get("TRANSCRIBER_URL") or \
 TRANSCRIBER_MODEL = os.environ.get("TRANSCRIBER_MODEL") or \
     "voxtral-mini-transcribe-realtime-3"
 MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY") or ""
-TRANSCRIBE_INPUT_RATE = 16000     # backend expects 16 kHz s16 mono PCM
+TRANSCRIBE_INPUT_RATE = 16000     # backend default: 16 kHz s16 mono PCM
 TRANSCRIBE_CHUNK_MS = 100         # realtime API wants ~100 ms chunks
 # Silence gate: int16 RMS below this is not sent (saves API minutes on
-# static; 0 disables the gate). Voice peaks are typically in the
-# thousands, quiet carrier static in the low hundreds.
-TRANSCRIBE_GATE_RMS = int(os.environ.get("TRANSCRIBE_GATE_RMS") or 250)
+# static; 0 disables the gate). Measured on the station: FM voice at
+# 89.7 MHz runs RMS ~300-350 (peak ~1600), quiet static well below 100.
+TRANSCRIBE_GATE_RMS = int(os.environ.get("TRANSCRIBE_GATE_RMS") or 80)
+# AGC: chunks passing the gate are normalized toward this RMS (gain
+# capped at TRANSCRIBE_MAX_GAIN) so quiet radio audio still transcribes.
+TRANSCRIBE_TARGET_RMS = int(os.environ.get("TRANSCRIBE_TARGET_RMS") or 2000)
+TRANSCRIBE_MAX_GAIN = float(os.environ.get("TRANSCRIBE_MAX_GAIN") or 12.0)
+# target_streaming_delay_ms: speed/accuracy tradeoff (80..1200 in steps
+# of 80, or 2400; 480 is the documented recommended start; 0 = omit and
+# keep the backend default).
+TRANSCRIBE_DELAY_MS = int(os.environ.get("TRANSCRIBE_DELAY_MS") or 480)
+# A pause in the audio longer than this finalizes the current caption
+# line (the next delta starts a new one).
+TRANSCRIBE_LINE_GAP_S = float(os.environ.get("TRANSCRIBE_LINE_GAP_S") or 2.5)
 TRANSCRIBE_LANGUAGE = os.environ.get("TRANSCRIBE_LANGUAGE") or ""  # '' = auto
 
 # ISS only transmits SSTV during ARISS events; outside events its passes would

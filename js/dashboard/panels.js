@@ -373,15 +373,13 @@ function applyTranscript(lines) {
     if (!box) return;
     const empty = document.getElementById('transcript-empty');
     if (empty) empty.hidden = lines.length > 0;
-    const last = lines.length ? lines[lines.length - 1] : null;
-    const sig = lines.length + '|' + (last ? last.time + last.text : '');
+    // sig covers every line's text + final flag: partial caption lines
+    // are mutated in place by the backend deltas and finalized on pauses
+    const sig = lines.map(l => (l.time || '') + (l.final ? 'F' : 'P') + (l.text || '')).join('|');
     if (box._sig === sig) return;                 // ring unchanged
     box._sig = sig;
     const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
     box.querySelectorAll('.transcript-line').forEach(n => n.remove());
-    // NOTE: lines are raw backend events; if the API turns out to send
-    // word deltas instead of cumulative text, merge partials per dongle
-    // here (adjust after the first live test with a real API key).
     for (const l of lines.slice(-80)) {
         const div = document.createElement('div');
         div.className = 'transcript-line' + (l.final ? '' : ' partial');

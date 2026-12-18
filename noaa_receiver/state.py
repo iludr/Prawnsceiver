@@ -229,6 +229,37 @@ def transcript_push(did, text, final=False):
             "text": text, "final": bool(final)}
     with transcript_lock:
         transcript_buffer.append(line)
+
+
+def transcript_delta(did, text):
+    """Append a streaming text delta (transcription.text.delta) to the
+    dongle's open caption line — the newest line of this did when it is
+    still partial — or start a new partial line. The line is mutated in
+    place so the next WS broadcast shows the growing caption."""
+    if not text:
+        return
+    with transcript_lock:
+        if transcript_buffer:
+            last = transcript_buffer[-1]
+            if last['did'] == did and not last['final']:
+                last['text'] += text
+                return
+        transcript_buffer.append(
+            {"time": datetime.now().strftime("%H:%M:%S"), "did": did,
+             "text": text, "final": False})
+
+
+def transcript_finalize(did):
+    """Mark the dongle's open (partial) caption line final; no-op when
+    there is none. Returns True when a line was finalized."""
+    with transcript_lock:
+        for line in reversed(transcript_buffer):
+            if line['did'] == did:
+                if line['final']:
+                    return False
+                line['final'] = True
+                return True
+    return False
 # Two satellite tracking modes (2026-10-25: they replace the single
 # auto-tracking mode). Every dongle carries a sat_mode ('meteor' or 'iss')
 # and follows ONLY the passes of that satellite family: the scheduler runs

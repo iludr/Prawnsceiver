@@ -2,10 +2,15 @@
 to-text backend and publish transcript lines for the dashboard.
 
 Backend: Mistral's realtime transcription API by default (WSS + Bearer
-key; send {"type":"input_audio.append","audio":<base64 s16 mono PCM>}
-chunks of ~100 ms at real-time pace, receive {"type":"transcript"}
-events). A self-hosted Voxtral service later only means pointing
-TRANSCRIBER_URL at it — the protocol is the pluggable part.
+key; protocol per docs.mistral.ai/studio/audio/speech-to-text/
+transcribe-in-realtime): wait for session.created, send session.update
+(before the first audio append — settings lock after), stream
+{"type":"input_audio.append","audio":<base64 s16 mono PCM>} chunks of
+~100 ms, receive {"type":"transcription.text.delta","text":...} pieces
+as the audio flows; on stop send {"type":"input_audio.end"} and receive
+{"type":"transcription.done","text":...} with the full transcript. A
+self-hosted Voxtral service later only means pointing TRANSCRIBER_URL
+at it — the protocol is the pluggable part.
 
 Architecture (mirrors the manual audio recording):
 - The audio tap runs in the MASTER process only: state.push_live_audio
@@ -37,8 +42,10 @@ import numpy as np
 
 from . import state
 from .config import (MISTRAL_API_KEY, TRANSCRIBER_MODEL, TRANSCRIBER_URL,
-                     TRANSCRIBE_CHUNK_MS, TRANSCRIBE_GATE_RMS,
-                     TRANSCRIBE_INPUT_RATE, TRANSCRIBE_LANGUAGE)
+                     TRANSCRIBE_CHUNK_MS, TRANSCRIBE_DELAY_MS,
+                     TRANSCRIBE_GATE_RMS, TRANSCRIBE_INPUT_RATE,
+                     TRANSCRIBE_LANGUAGE, TRANSCRIBE_LINE_GAP_S,
+                     TRANSCRIBE_MAX_GAIN, TRANSCRIBE_TARGET_RMS)
 
 CHUNK_BYTES = TRANSCRIBE_INPUT_RATE * 2 * TRANSCRIBE_CHUNK_MS // 1000
 _WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
@@ -80,6 +87,20 @@ def resample_to_16k(pcm):
 def _rms(pcm):
     x = np.frombuffer(pcm, dtype='<i2').astype(np.float32)
     return float(np.sqrt(np.mean(x * x))) if x.size else 0.0
+
+
+def _agc(chunk, rms):
+    """Normalize a gate-passing chunk toward TRANSCRIBE_TARGET_RMS so
+    quiet radio audio (measured FM voice RMS ~300) still transcribes
+    well; gain capped at TRANSCRIBE_MAX_GAIN, loud chunks pass through
+    unchanged, clipping protected."""
+    if not TRANSCRIBE_TARGET_RMS or rms <= 0:
+        return chunk
+    gain = min(TRANSCRIBE_TARGET_RMS / rms, TRANSCRIBE_MAX_GAIN)
+    if gain <= 1.0:
+        return chunk
+    x = np.frombuffer(chunk, dtype='<i2').astype(np.float32) * gain
+    return np.clip(x, -32768, 32767).astype('<i2').tobytes()
 
 
 # ------------------------------------------------------- minimal WSS client
@@ -124,6 +145,9 @@ class WSClient:
         if accept not in resp:
             raise IOError('WS handshake: bad Sec-WebSocket-Accept')
         self.buf = resp.split(b'\r\n\r\n', 1)[1]
+        # sends happen from two threads (sender: appends/end; receiver:
+        # pong answers) — serialize whole frames so they cannot interleave
+        self._send_lock = threading.Lock()
 
     def _read(self, n):
         while len(self.buf) < n:
@@ -135,16 +159,17 @@ class WSClient:
         return out
 
     def _send_frame(self, opcode, payload):
-        mask = os.urandom(4)                      # client frames MUST be masked
-        ln = len(payload)
-        if ln <= 125:
-            hdr = struct.pack('!BB', 0x80 | opcode, 0x80 | ln)
-        elif ln <= 0xFFFF:
-            hdr = struct.pack('!BBH', 0x80 | opcode, 0x80 | 126, ln)
-        else:
-            hdr = struct.pack('!BBQ', 0x80 | opcode, 0x80 | 127, ln)
-        masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
-        self.sock.sendall(hdr + mask + masked)
+        with self._send_lock:
+            mask = os.urandom(4)                  # client frames MUST be masked
+            ln = len(payload)
+            if ln <= 125:
+                hdr = struct.pack('!BB', 0x80 | opcode, 0x80 | ln)
+            elif ln <= 0xFFFF:
+                hdr = struct.pack('!BBH', 0x80 | opcode, 0x80 | 126, ln)
+            else:
+                hdr = struct.pack('!BBQ', 0x80 | opcode, 0x80 | 127, ln)
+            masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+            self.sock.sendall(hdr + mask + masked)
 
     def send_text(self, text):
         self._send_frame(1, text.encode())
@@ -192,14 +217,21 @@ class WSClient:
 # ------------------------------------------------------------- sessions
 class Session:
     """One dongle's backend session: sender thread pushes queued 100 ms
-    chunks, receiver thread parses transcript events into the state ring.
-    Reconnects with backoff while alive."""
+    chunks, receiver thread parses transcription events into the state
+    ring. Reconnects with backoff while alive. Protocol (Mistral
+    realtime): wait for session.created, session.update before the first
+    append, input_audio.append chunks, transcription.text.delta pieces
+    live, input_audio.end on stop -> transcription.done."""
 
     def __init__(self, did):
         self.did = did
         self.queue = queue.Queue(maxsize=64)      # ~6 s of audio backlog
         self.alive = True
         self.ws = None
+        self.created = threading.Event()          # session.created seen
+        self.done = threading.Event()             # transcription.done/error
+        self.last_audio = time.time()             # last chunk passed gate
+        self._saw_delta = False
         self.thread = threading.Thread(target=self._run, daemon=True,
                                        name=f'transcribe-{did}')
 
@@ -213,14 +245,23 @@ class Session:
             pass                                  # backend slow: drop audio
 
     def stop(self):
+        """Signal the sender thread to flush (input_audio.end -> done)
+        and exit; a watcher closes the socket if the thread ever gets
+        stuck, so the caller never blocks."""
         self.alive = False
         try:
             self.queue.put_nowait(None)
         except queue.Full:
             pass
-        if self.ws is not None:
+        threading.Thread(target=self._finish, daemon=True,
+                         name=f'transcribe-stop-{self.did}').start()
+
+    def _finish(self):
+        self.thread.join(timeout=15.0)
+        ws, self.ws = self.ws, None
+        if ws is not None:
             try:
-                self.ws.close()
+                ws.close()
             except Exception:
                 pass
 
@@ -232,8 +273,14 @@ class Session:
             except Exception as e:
                 if self.alive:
                     state.log_console(
-                        f"Transcription backend error (dongle {self.did}): {e} — retrying",
+                        f"📝 Transcription backend error (dongle {self.did}): {e} — retrying",
                         "warn")
+            ws, self.ws = self.ws, None           # close before reconnect
+            if ws is not None:
+                try:
+                    ws.close()
+                except Exception:
+                    pass
             if self.alive:
                 time.sleep(backoff)
                 backoff = min(backoff * 2, 15.0)
@@ -242,29 +289,52 @@ class Session:
         sep = '&' if '?' in TRANSCRIBER_URL else '?'
         url = f"{TRANSCRIBER_URL}{sep}model={TRANSCRIBER_MODEL}"
         headers = {'Authorization': f'Bearer {MISTRAL_API_KEY}'} if MISTRAL_API_KEY else {}
-        self.ws = WSClient(url, headers=headers)
-        if TRANSCRIBE_LANGUAGE:
-            self.ws.send_text(json.dumps({
-                "type": "session.update",
-                "session": {"language": TRANSCRIBE_LANGUAGE}}))
-        rt = threading.Thread(target=self._recv_loop, daemon=True,
-                              name=f'transcribe-recv-{self.did}')
+        ws = WSClient(url, headers=headers)
+        self.ws = ws
+        self.created.clear()
+        self.done.clear()
+        self._saw_delta = False
+        rt = threading.Thread(target=self._recv_loop, args=(ws,),
+                              daemon=True, name=f'transcribe-recv-{self.did}')
         rt.start()
-        while self.alive:
+        # docs: wait for session.created before sending anything else
+        if not self.created.wait(timeout=10.0):
+            state.log_console(
+                f"📝 Transcription backend (dongle {self.did}): no "
+                "session.created within 10 s — proceeding anyway", "warn")
+        # settings lock once audio starts: session.update MUST precede
+        # the first input_audio.append
+        update = {"audio_format": {"encoding": "pcm_s16le",
+                                   "sample_rate": TRANSCRIBE_INPUT_RATE}}
+        if TRANSCRIBE_DELAY_MS:
+            update["target_streaming_delay_ms"] = TRANSCRIBE_DELAY_MS
+        if TRANSCRIBE_LANGUAGE:
+            update["language"] = TRANSCRIBE_LANGUAGE
+        ws.send_text(json.dumps({"type": "session.update",
+                                 "session": update}))
+        while True:
             try:
                 item = self.queue.get(timeout=0.5)
             except queue.Empty:
+                if not self.alive:
+                    break
                 continue
             if item is None:
                 break
-            self.ws.send_text(json.dumps({
+            ws.send_text(json.dumps({
                 "type": "input_audio.append",
                 "audio": base64.b64encode(item).decode()}))
+        # flush: end of audio -> transcription.done with the full text
+        try:
+            ws.send_text(json.dumps({"type": "input_audio.end"}))
+            self.done.wait(timeout=8.0)
+        except Exception:
+            pass
 
-    def _recv_loop(self):
-        while self.alive and self.ws is not None:
+    def _recv_loop(self, ws):
+        while self.ws is ws:
             try:
-                msg = self.ws.recv_text(timeout=2.0)
+                msg = ws.recv_text(timeout=2.0)
             except socket.timeout:
                 continue
             except Exception:
@@ -276,15 +346,36 @@ class Session:
             except ValueError:
                 continue
             etype = ev.get('type')
-            if etype == 'transcript':
-                # defensive across schema drafts: text/delta, final/is_final
-                text = ev.get('text') or ev.get('delta') or ev.get('transcript') or ''
-                final = bool(ev.get('final') or ev.get('is_final'))
-                state.transcript_push(self.did, text, final)
+            if etype == 'session.created':
+                self.created.set()
+            elif etype == 'transcription.text.delta':
+                # incremental piece of text — append to the open caption
+                text = ev.get('text') or ''
+                if text:
+                    self._saw_delta = True
+                    state.transcript_delta(self.did, text)
+            elif etype == 'transcription.segment':
+                # diarize mode (not enabled here): defensive fallback
+                text = ev.get('text') or ''
+                if text:
+                    self._saw_delta = True
+                    state.transcript_delta(self.did, text)
+            elif etype == 'transcription.done':
+                self.done.set()
+                if self._saw_delta:
+                    state.transcript_finalize(self.did)  # close open line
+                else:
+                    # no deltas ever arrived: fall back to the full text
+                    text = ev.get('text') or ''
+                    if text:
+                        state.transcript_push(self.did, text, final=True)
             elif etype == 'error':
+                err = ev.get('error') or {}
                 state.log_console(
-                    f"Transcription backend error event (dongle {self.did}): "
-                    f"{ev.get('message') or ev}", "warn")
+                    f"📝 Transcription backend error (dongle {self.did}): "
+                    f"{err.get('message') or ev}", "warn")
+                self.done.set()       # unblock the stop flush
+                self.created.set()    # unblock a waiting sender
 
 
 # ------------------------------------------------------- tap + control
@@ -296,7 +387,9 @@ _pending_lock = threading.Lock()
 
 def feed(did, pcm48k):
     """Audio tap from state.push_live_audio (master only): resample,
-    silence-gate, chunk to 100 ms and enqueue to the dongle's session."""
+    silence-gate, AGC-normalize, chunk to 100 ms and enqueue to the
+    dongle's session. A pause in the audio longer than
+    TRANSCRIBE_LINE_GAP_S finalizes the current caption line."""
     if not did or not pcm48k or state.is_worker:
         return
     with state.status_lock:
@@ -306,18 +399,22 @@ def feed(did, pcm48k):
         sess = _sessions.get(did)
     if sess is None:
         return
+    now = time.time()
     pcm16k = resample_to_16k(pcm48k)
-    if not pcm16k:
-        return
-    with _pending_lock:
-        buf = _pending.setdefault(did, bytearray())
-        buf += pcm16k
-        while len(buf) >= CHUNK_BYTES:
-            chunk = bytes(buf[:CHUNK_BYTES])
-            del buf[:CHUNK_BYTES]
-            if TRANSCRIBE_GATE_RMS and _rms(chunk) < TRANSCRIBE_GATE_RMS:
-                continue                       # silence/static: save API minutes
-            sess.feed(chunk)
+    if pcm16k:
+        with _pending_lock:
+            buf = _pending.setdefault(did, bytearray())
+            buf += pcm16k
+            while len(buf) >= CHUNK_BYTES:
+                chunk = bytes(buf[:CHUNK_BYTES])
+                del buf[:CHUNK_BYTES]
+                r = _rms(chunk)
+                if TRANSCRIBE_GATE_RMS and r < TRANSCRIBE_GATE_RMS:
+                    continue                       # silence/static: save API minutes
+                sess.feed(_agc(chunk, r))
+                sess.last_audio = now
+    if now - sess.last_audio > TRANSCRIBE_LINE_GAP_S:
+        state.transcript_finalize(did)             # pause -> close the line
 
 
 def _control(did, on):
