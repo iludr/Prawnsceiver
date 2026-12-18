@@ -29,8 +29,8 @@ function cell(v, cls, dash) { return '<td' + (cls ? ' class="' + cls + '"' : '')
 // the last surface/airborne position message decides; an aircraft
 // without one yet shows a dash.
 function stCell(a) {
-    if (a.onground === true) return '<td><span style="color:#f39c12">●</span> on ground</td>';
-    if (a.onground === false) return '<td><span style="color:#4da6ff">●</span> airborne</td>';
+    if (a.onground === true) return '<td><span style="color:var(--amber)">●</span> on ground</td>';
+    if (a.onground === false) return '<td><span style="color:var(--blue)">●</span> airborne</td>';
     return cell(null);
 }
 
@@ -314,9 +314,9 @@ function initMap() {
 function adsbAltColor(a) {
     // military is NOT red — the blink (CSS class 'mil') marks it; the
     // color stays on the altitude gradient like every other plane
-    if (a.onground) return '#888888';
+    if (a.onground) return '#8291a7';   // --faint
     const alt = a.alt_ft;
-    if (alt === undefined || alt === null) return '#f39c12';
+    if (alt === undefined || alt === null) return '#fbbf24';   // --amber
     const t = Math.min(1, Math.max(0, alt / 45000));   // 0..45k ft
     const hue = 30 + (270 - 30) * t;                    // orange -> violet
     return 'hsl(' + Math.round(hue) + ', 85%, 55%)';

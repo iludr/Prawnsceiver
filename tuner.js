@@ -158,11 +158,13 @@ async function loadDongles() {
         const ctx = canvas.getContext('2d');
         const w = canvas.width, h = canvas.height;
         ctx.clearRect(0, 0, w, h);
-        ctx.fillStyle = '#0d1726';
+        // canvas needs concrete colors — dashboard tokens as hex:
+        // --surface-soft / --muted / --border-strong / --green / --amber
+        ctx.fillStyle = '#0b1320';
         ctx.fillRect(0, 0, w, h);
         const valid = points.filter(p => p.valid && Number.isFinite(p.peak_dbfs));
         if (!valid.length) {
-            ctx.fillStyle = '#8996aa';
+            ctx.fillStyle = '#a2b1c5';
             ctx.font = '16px monospace';
             ctx.fillText('Peak dBFS will appear after the first measurement', 20, 34);
             return;
@@ -173,18 +175,18 @@ async function loadDongles() {
         const maxY = Math.max(...valid.map(p => p.peak_dbfs));
         const x = value => 36 + (maxX === minX ? .5 : (value - minX) / (maxX - minX)) * (w - 60);
         const y = value => h - 28 - (maxY === minY ? .5 : (value - minY) / (maxY - minY)) * (h - 50);
-        ctx.strokeStyle = '#315477';
+        ctx.strokeStyle = '#34465f';
         ctx.beginPath(); ctx.moveTo(36, 12); ctx.lineTo(36, h - 28); ctx.lineTo(w - 18, h - 28); ctx.stroke();
-        ctx.fillStyle = '#8996aa'; ctx.font = '12px monospace';
+        ctx.fillStyle = '#a2b1c5'; ctx.font = '12px monospace';
         ctx.fillText(maxY.toFixed(1) + ' dBFS', 42, 18);
         ctx.fillText(minX.toFixed(2) + ' cm', 36, h - 8);
         ctx.fillText(maxX.toFixed(2) + ' cm', w - 100, h - 8);
         const ordered = valid.slice().sort((a, b) => a.length_cm - b.length_cm);
-        ctx.strokeStyle = '#53d769'; ctx.lineWidth = 2; ctx.beginPath();
+        ctx.strokeStyle = '#4ade80'; ctx.lineWidth = 2; ctx.beginPath();
         ordered.forEach((point, i) => i ? ctx.lineTo(x(point.length_cm), y(point.peak_dbfs)) : ctx.moveTo(x(point.length_cm), y(point.peak_dbfs)));
         ctx.stroke();
         ordered.forEach(point => {
-            ctx.fillStyle = '#f0a84a'; ctx.beginPath();
+            ctx.fillStyle = '#fbbf24'; ctx.beginPath();
             ctx.arc(x(point.length_cm), y(point.peak_dbfs), 4, 0, Math.PI * 2); ctx.fill();
         });
     }

@@ -4,30 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOAAh's CrabArk — ACARS Aircraft Messages</title>
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/subpage.css">
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; }
-#header { margin: 0 -15px 12px; }
-#toolbar { display: flex; gap: 15px; font-size: 0.85em; color: #888; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
-#toolbar label { cursor: pointer; }
-#toolbar select { background: #0f3460; color: #e0e0e0; border: 1px solid #4da6ff; border-radius: 3px; font-family: monospace; padding: 1px 4px; }
-#stats { color: #4da6ff; font-size: 0.9em; margin-bottom: 10px; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85em; margin-bottom: 20px; }
-th { text-align: left; color: #888; border-bottom: 1px solid #0f3460; padding: 4px 6px; position: sticky; top: 0; background: #1a1a2e; }
-td { padding: 3px 6px; border-bottom: 1px solid #16213e; white-space: nowrap; }
-td.txt { white-space: normal; word-break: break-all; }
-tr:hover td { background: #16213e; }
-.t { color: #666; }
-.reg { color: #53d769; font-weight: bold; }
-.fid { color: #b39ddb; }
-.label { color: #f39c12; }
-.hex { color: #555; font-size: 0.75em; }
-.muted { color: #666; padding: 10px; }
-#acwrap h2 { font-size: 1.05em; color: #53d769; margin-bottom: 6px; font-weight: normal; }
-#acwrap h2 .cnt { color: #4da6ff; }
+/* Page-specific only: ACARS field colors. Everything else (tables,
+ * toolbar, buttons, headings) comes from subpage.css / dashboard.css. */
+.fid { color: var(--violet); }
+.label { color: var(--amber); }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">

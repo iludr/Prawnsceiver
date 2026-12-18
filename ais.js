@@ -175,7 +175,9 @@ function shipIcon(s) {
     const rot = (s.heading !== undefined && s.heading !== null && s.heading !== 511)
         ? s.heading
         : (s.cog !== undefined && s.cog !== null ? s.cog : 0);
-    const color = s.cls === 'A' ? '#53d769' : (s.cls === 'B' ? '#4da6ff' : '#f39c12');
+    // SVG fill attribute needs concrete colors — these are the dashboard
+    // tokens --green / --blue / --amber as hex
+    const color = s.cls === 'A' ? '#4ade80' : (s.cls === 'B' ? '#60a5fa' : '#fbbf24');
     const shape = s.cls === 'ATON'
         ? '<svg width="18" height="18" viewBox="0 0 24 24"><path d="M12 2 L22 12 L12 22 L2 12 Z" fill="' + color + '" stroke="#10131f" stroke-width="1.4"/></svg>'
         : '<svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 1 L17.5 11 L14.2 11 L14.2 17 L9.8 17 L9.8 11 L6.5 11 Z" fill="' + color + '" stroke="#10131f" stroke-width="1"/></svg>';

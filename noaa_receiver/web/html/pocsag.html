@@ -4,28 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOAAh's CrabArk — POCSAG Paging</title>
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/subpage.css">
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; }
-#header { margin: 0 -15px 12px; }
-#stats { color: #4da6ff; font-size: 0.9em; margin-bottom: 10px; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85em; margin-bottom: 20px; }
-th { text-align: left; color: #888; border-bottom: 1px solid #0f3460; padding: 4px 6px; position: sticky; top: 0; background: #1a1a2e; }
-td { padding: 3px 6px; border-bottom: 1px solid #16213e; white-space: nowrap; }
-td.txt { white-space: normal; word-break: break-all; }
-tr:hover td { background: #16213e; }
-.t { color: #666; }
-.ch { color: #f39c12; }
-.ric { color: #e0e0e0; font-weight: bold; }
-.type { color: #888; }
-.txt { color: #e0e0e0; }
-.muted { color: #666; padding: 10px; }
+/* Page-specific only: POCSAG field colors. Everything else (tables,
+ * headings) comes from subpage.css / dashboard.css. */
+.ch { color: var(--amber); }
+.ric { color: var(--text); font-weight: 700; }
+.type { color: var(--muted); }
 #chwrap { margin-bottom: 14px; }
-#chwrap h2 { font-size: 1.05em; color: #f39c12; margin-bottom: 6px; font-weight: normal; }
-#chwrap h2 .cnt { color: #4da6ff; }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">

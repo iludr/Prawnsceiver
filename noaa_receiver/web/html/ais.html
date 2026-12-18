@@ -4,57 +4,39 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOAAh's CrabArk — AIS Tracking Log</title>
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/subpage.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; }
-#header { margin: 0 -15px 12px; }
-#toolbar { display: flex; gap: 15px; font-size: 0.85em; color: #888; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
-#toolbar label { cursor: pointer; }
-#toolbar select { background: #0f3460; color: #e0e0e0; border: 1px solid #53d769; border-radius: 3px; font-family: monospace; padding: 1px 4px; }
-#stats { color: #4da6ff; font-size: 0.9em; margin-bottom: 10px; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
-th { text-align: left; color: #888; border-bottom: 1px solid #0f3460; padding: 4px 6px; position: sticky; top: 0; background: #1a1a2e; }
-td { padding: 3px 6px; border-bottom: 1px solid #16213e; white-space: nowrap; }
-tr:hover td { background: #16213e; }
-tr.cls-B td:first-child { border-left: 2px solid #4da6ff; }
-tr.cls-A td:first-child { border-left: 2px solid #53d769; }
-tr.cls-BASE td:first-child, tr.cls-ATON td:first-child, tr.cls-SAR td:first-child, tr.cls-LR td:first-child { border-left: 2px solid #f39c12; }
-.t { color: #666; }
-.ch { color: #4da6ff; }
-.type { color: #888; }
-.mmsi { color: #e0e0e0; }
-.name { color: #53d769; font-weight: bold; }
-.pos a { color: #4da6ff; text-decoration: none; }
-.pos a:hover { text-decoration: underline; }
-.na { color: #555; }
-.nmea { color: #555; font-size: 0.75em; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
-.muted { color: #666; padding: 10px; }
+/* Page-specific only: map, ship icons, registry section, AIS class colors.
+ * Shared table/toolbar/button/heading styles: subpage.css. Tokens: dashboard.css. */
 #mapwrap { margin-bottom: 14px; }
-#mapinfo { font-size: 0.85em; color: #888; margin: 4px 0 6px; display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
-#fitbtn, #trackmode-btn { background: #0f3460; color: #4da6ff; border: 1px solid #4da6ff; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; padding: 1px 8px; }
-#fitbtn:hover, #trackmode-btn:hover { background: #16294e; }
-#trackmode-hint { font-size: 0.8em; color: #888; margin-left: 8px; }
-#map { height: 460px; border: 1px solid #0f3460; border-radius: 4px; background: #000; }
+#mapinfo { font-size: 13px; color: var(--muted); margin: 4px 0 6px; display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+#trackmode-hint { font-size: 12px; color: var(--muted); margin-left: 8px; }
+#map { height: 460px; border: 1px solid var(--border); border-radius: var(--radius-small); background: #000; }
 .leaflet-tile { filter: brightness(0.9) saturate(0.85); }
-.leaflet-container { background: #000; font-family: monospace; }
+.leaflet-container { background: #000; font-family: var(--mono); }
 .shipIcon { position: relative; width: 28px; height: 28px; }
 .shipIcon .rot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .shipIcon svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,0.9)); }
-.shipIcon .lbl { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 10px monospace; color: #e0e0e0; text-shadow: 0 1px 2px #000, 0 0 2px #000; pointer-events: none; }
+.shipIcon .lbl { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-family: var(--mono); font-size: 10px; color: var(--text); text-shadow: 0 1px 2px #000, 0 0 2px #000; pointer-events: none; }
 .shipIcon.stale, .shipIcon.stale .lbl { opacity: 0.55; }
 .shipIcon.stale .lbl { font-style: italic; }
 #regwrap { margin: 16px 0 14px; }
-#regwrap h2 { font-size: 1.05em; color: #53d769; margin-bottom: 6px; font-weight: normal; }
-#regwrap h2 .cnt { color: #4da6ff; }
-#regwrap details { color: #4da6ff; }
-#regwrap summary { cursor: pointer; color: #4da6ff; }
+#regwrap details { color: var(--blue); }
+#regwrap summary { cursor: pointer; color: var(--blue); }
 #regwrap summary:hover { text-decoration: underline; }
 #regwrap .regmsgs { margin: 4px 0 2px 12px; width: auto; }
-#regwrap .regmsgs td { font-size: 0.8em; }
+#regwrap .regmsgs td { font-size: 11px; }
+tr.cls-B td:first-child { border-left: 2px solid var(--blue); }
+tr.cls-A td:first-child { border-left: 2px solid var(--green); }
+tr.cls-BASE td:first-child, tr.cls-ATON td:first-child, tr.cls-SAR td:first-child, tr.cls-LR td:first-child { border-left: 2px solid var(--amber); }
+.ch { color: var(--blue); }
+.type { color: var(--muted); }
+.nmea { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">

@@ -76,11 +76,67 @@ assert not missing, f'JavaScript references missing static IDs: {missing}'
 css = (ROOT / 'dashboard.css').read_text(encoding='utf-8')
 assert css.count('{') == css.count('}'), 'unbalanced CSS braces'
 
+subcss = (ROOT / 'subpage.css').read_text(encoding='utf-8')
+assert subcss.count('{') == subcss.count('}'), 'unbalanced subpage.css braces'
+
+# every image the nav menu references (thumbnails + lightbox originals) exists
+nav = (ROOT / 'nav.js').read_text(encoding='utf-8')
+for rel in sorted(set(re.findall(r"'(img/[^']+)'", nav))):
+    assert (ROOT / rel).is_file(), f'nav.js references missing image: {rel}'
+
+# ---- sub-pages: one design system, no legacy palette, JS/HTML ID parity ----
+SUB_PAGES = {
+    'ais': 'ais.js', 'history': 'history.js', 'aprs': 'aprs.js', 'adsb': 'adsb.js',
+    'acars': 'acars.js', 'orbcomm': 'orbcomm.js', 'ism': 'ism.js', 'pocsag': 'pocsag.js',
+    'dab': 'dab.js', 'console': 'console.js', 'tuner': 'tuner.js',
+}
+LEGACY_PALETTE = ['#1a1a2e', '#16213e', '#0f3460', '#53d769', '#4da6ff', '#f39c12',
+                  '#e74c3c', '#b39ddb', '#a8b8d8', '#16294e', '#101a2a']
+
+for page, script in SUB_PAGES.items():
+    html = (ROOT / 'noaa_receiver' / 'web' / 'html' / f'{page}.html').read_text(encoding='utf-8')
+    # tuner.html keeps relative paths (prefix-proxy friendly); the others
+    # use root-absolute paths rewritten by the notebook's nginx sub_filter
+    assert ('href="/dashboard.css"' in html or 'href="dashboard.css"' in html), \
+        f'{page}: does not link dashboard.css'
+    assert 'subpage.css' in html, f'{page}: does not link subpage.css'
+    assert '<body class="subpage">' in html, f'{page}: body missing class="subpage"'
+    low = html.lower()
+    for hexc in LEGACY_PALETTE:
+        assert hexc not in low, f'{page}: legacy palette color {hexc} still present'
+
+    p = DashboardParser()
+    p.feed(html)
+    page_ids = set(p.ids)
+    assert len(page_ids) == len(p.ids), f'{page}: duplicate HTML IDs'
+    for src in p.scripts:
+        if src.startswith('http'):
+            continue
+        assert (ROOT / src.lstrip('/')).is_file(), f'{page}: missing script {src}'
+
+    # every static ID the page's script looks up must exist in its HTML
+    # (IDs the script creates itself are excluded)
+    js = (ROOT / script).read_text(encoding='utf-8')
+    refs = set(re.findall(r"getElementById\(['\"]([^'\"]+)", js))
+    dynamic = set(re.findall(r"\.id\s*=\s*['\"]([\w-]+)['\"]", js))
+    dynamic |= set(re.findall(r"id=[\\]?['\"]([\w-]+)", js))
+    # prefix lookups built by concatenation, e.g. getElementById('result-' + id)
+    dynamic |= set(re.findall(r"getElementById\(['\"]([\w-]+)['\"]\s*\+", js))
+    missing = sorted(refs - page_ids - dynamic)
+    assert not missing, f'{page}: {script} references missing IDs: {missing}'
+
+    js_low = js.lower()
+    for hexc in LEGACY_PALETTE:
+        assert hexc not in js_low, f'{script}: legacy palette color {hexc} still present'
+
 node = shutil.which('node')
 if node:
-    scripts = list((ROOT / 'js' / 'dashboard').glob('*.js')) + [ROOT / 'nav.js', ROOT / 'wf-worker.js']
+    scripts = (list((ROOT / 'js' / 'dashboard').glob('*.js'))
+               + [ROOT / 'nav.js', ROOT / 'wf-worker.js']
+               + [ROOT / s for s in SUB_PAGES.values()])
     for path in scripts:
         result = subprocess.run([node, '--check', str(path)], capture_output=True, text=True)
         assert result.returncode == 0, f'{path.name}: {result.stderr}'
 
 print(f'dashboard frontend checks: OK ({len(ids)} IDs, {len(parser.scripts)} scripts)')
+print(f'sub-page checks: OK ({len(SUB_PAGES)} pages, design system unified)')

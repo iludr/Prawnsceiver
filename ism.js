@@ -54,7 +54,7 @@ function drawSeries(rows, metric) {
     ctx.clearRect(0, 0, W, H);
     const pts = rows.filter(r => r[metric] !== null && r[metric] !== undefined);
     if (pts.length < 2) {
-        ctx.fillStyle = '#666';
+        ctx.fillStyle = '#8291a7';   // --faint
         ctx.fillText('not enough data yet', 12, H / 2);
         return;
     }
@@ -68,14 +68,14 @@ function drawSeries(rows, metric) {
     else { const pad = (hi - lo) * 0.1; lo -= pad; hi += pad; }
     const px = ts => 38 + (ts - t0) / (t1 - t0 || 1) * (W - 48);
     const py = v => 8 + (hi - v) / (hi - lo) * (H - 26);
-    ctx.fillStyle = '#888';
+    ctx.fillStyle = '#a2b1c5';   // --muted
     ctx.font = '10px monospace';
     ctx.fillText(hi.toFixed(1), 2, 14);
     ctx.fillText(lo.toFixed(1), 2, H - 8);
     ctx.fillText(fmtTime(t0), 40, H - 2);
     const tLabel = fmtTime(t1);
     ctx.fillText(tLabel, W - tLabel.length * 6 - 4, H - 2);
-    ctx.strokeStyle = '#53d769';
+    ctx.strokeStyle = '#4ade80';   // --green
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     pts.forEach((r, i) => {
@@ -85,7 +85,7 @@ function drawSeries(rows, metric) {
     ctx.stroke();
     // mark the latest point
     const last = pts[pts.length - 1];
-    ctx.fillStyle = '#53d769';
+    ctx.fillStyle = '#4ade80';   // --green
     ctx.beginPath();
     ctx.arc(px(last.ts), py(last[metric]), 2.5, 0, 2 * Math.PI);
     ctx.fill();

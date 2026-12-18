@@ -4,23 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOAAh's CrabArk — Debug Console</title>
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/subpage.css">
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; height: 100vh; display: flex; flex-direction: column; }
-#header { margin: 0 -15px 12px; flex-shrink: 0; }
-#toolbar { display: flex; gap: 15px; font-size: 0.75em; color: #888; margin-bottom: 8px; align-items: center; }
-#toolbar label { cursor: pointer; }
-#count { color: #f39c12; }
+/* Page-specific: full-height flex layout + terminal look of the log.
+ * Shared styles: subpage.css. Tokens: dashboard.css. */
+body.subpage { height: 100vh; display: flex; flex-direction: column; }
+#header { flex-shrink: 0; }
 #toolbar { flex-shrink: 0; }
-#console { background: #000; border: 1px solid #0f3460; border-radius: 4px; padding: 8px; flex: 1; min-height: 0; overflow-y: auto; font-size: 0.8em; line-height: 1.5; }
+#count { color: var(--amber); font-family: var(--mono); }
+#console { background: #000; border: 1px solid var(--border); border-radius: var(--radius-small); padding: 10px; flex: 1; min-height: 0; overflow-y: auto; font-family: var(--mono); font-size: 12px; line-height: 1.5; }
 .line { white-space: pre-wrap; word-break: break-all; }
-.line .t { color: #666; margin-right: 5px; }
-.line.error { color: #e74c3c; }
-.line.warn { color: #f39c12; }
-.line.info { color: #e0e0e0; }
+.line .t { margin-right: 5px; }
+.line.error { color: var(--red); }
+.line.warn { color: var(--amber); }
+.line.info { color: var(--text); }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">

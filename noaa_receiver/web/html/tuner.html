@@ -4,64 +4,43 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Prawntuner — Antenna Length Tuning</title>
+<link rel="stylesheet" href="dashboard.css">
+<link rel="stylesheet" href="subpage.css">
 <style>
-:root {
-    --bg: #101a2a;
-    --band: #16213e;
-    --line: #0f3460;
-    --blue: #4da6ff;
-    --green: #53d769;
-    --amber: #f0a84a;
-    --ink: #e0e0e0;
-    --muted: #8996aa;
-    --red: #e07890;
-}
-* { box-sizing: border-box; }
-body { margin: 0; padding: 0 15px 24px; background: var(--bg); color: var(--ink); font: 15px/1.45 monospace; }
-#header { margin: 0 -15px 18px; }
-#header h1 { color: var(--green); font-size: 1.2rem; }
-.lede { max-width: 900px; color: #c1ccdc; margin: 0 0 18px; }
+/* Page-specific: tuning workflow layout. Design tokens and base styles
+ * come from dashboard.css, shared tables/buttons from subpage.css, form
+ * controls from dashboard.css .field rules. This page keeps its paths
+ * RELATIVE (notebook prefix-proxy friendly), unlike the other sub-pages.
+ * Its old private :root token set is gone — everything resolves against
+ * the dashboard tokens now. */
+.lede { max-width: 900px; color: var(--muted); margin: 0 0 18px; }
 main { max-width: 1080px; margin: 0 auto; }
-.step { border-top: 1px solid var(--line); padding: 16px 0 18px; }
-h2 { margin: 0 0 11px; font-size: 1rem; color: var(--blue); font-weight: normal; }
+.step { border-top: 1px solid var(--border); padding: 16px 0 18px; }
+body.subpage h2 { margin: 0 0 11px; font-size: 15px; color: var(--blue); font-weight: 600; }
+body.subpage .field { color: var(--muted); font-size: 13px; }
 .controls { display: grid; grid-template-columns: repeat(3, minmax(190px, 1fr)); gap: 12px; }
-label.field { display: grid; gap: 5px; color: var(--muted); }
-select, input[type="number"], input[type="text"] {
-    width: 100%; min-height: 38px; border: 1px solid #315477; border-radius: 3px;
-    padding: 7px 9px; color: var(--ink); background: #111d30; font: inherit;
-}
-select:focus, input:focus { outline: 2px solid var(--blue); outline-offset: 1px; }
 .antenna-options { display: flex; gap: 8px; flex-wrap: wrap; }
-.antenna-options label { border: 1px solid #315477; border-radius: 3px; padding: 8px 12px; color: var(--ink); cursor: pointer; }
-.antenna-options label:has(input:checked) { color: var(--blue); border-color: var(--blue); background: #142b47; }
+.antenna-options label { border: 1px solid var(--border-strong); border-radius: var(--radius-small); padding: 8px 12px; color: var(--text); cursor: pointer; }
+.antenna-options label:has(input:checked) { color: var(--blue); border-color: var(--blue); background: rgba(96, 165, 250, 0.10); }
 .antenna-options input { accent-color: var(--blue); }
-.geometry { color: var(--muted); margin: 8px 0 0; }
+.geometry { color: var(--muted); margin: 8px 0 0; font-size: 13px; }
 .readout { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-.length { font-size: 2rem; color: var(--green); font-weight: bold; }
-.secondary { color: var(--muted); }
-.notice { color: var(--amber); margin-top: 8px; }
+.length { font-size: 2rem; color: var(--green); font-weight: 700; font-family: var(--mono); }
+.secondary { color: var(--muted); font-family: var(--mono); }
+.notice { color: var(--amber); margin-top: 8px; font-size: 13px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-button { min-height: 38px; padding: 7px 12px; border: 1px solid var(--blue); border-radius: 3px; background: #15375b; color: var(--ink); font: inherit; cursor: pointer; }
-button:hover:not(:disabled) { background: #1b4a76; }
-button.primary { border-color: var(--green); background: #183d35; }
-button.danger { border-color: var(--red); color: #f0a1b3; background: #342333; }
-button:disabled { opacity: .45; cursor: not-allowed; }
-#instruction { margin: 8px 0 14px; padding: 14px 16px; border-left: 4px solid var(--amber); background: linear-gradient(100deg, #1c2c3d, #142033 75%); color: #ffd08a; font-size: 1.2rem; font-weight: bold; }
+#instruction { margin: 8px 0 14px; padding: 14px 16px; border-left: 4px solid var(--amber); border-radius: 0 var(--radius-small) var(--radius-small) 0; background: linear-gradient(100deg, var(--surface-raised), var(--surface) 75%); color: var(--amber); font-size: 1.2rem; font-weight: 700; }
 #instruction.good { color: var(--green); border-color: var(--green); }
 #instruction.bad { color: var(--red); border-color: var(--red); }
-#session-state, #feedback { color: var(--muted); min-height: 1.5em; }
+#session-state, #feedback { color: var(--muted); min-height: 1.5em; font-size: 13px; }
 .form-row { display: grid; grid-template-columns: minmax(160px, 240px) minmax(200px, 1fr) auto; gap: 8px; align-items: end; max-width: 850px; }
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
-th { text-align: left; color: var(--muted); border-bottom: 1px solid var(--line); padding: 7px 8px; white-space: nowrap; }
-td { padding: 7px 8px; border-bottom: 1px solid #202e42; white-space: nowrap; }
-tr:hover td { background: #15243a; }
-td.invalid { color: var(--red); }
-td.valid { color: var(--green); }
-#plot { display: block; width: 100%; height: 180px; border: 1px solid #223b56; background: #0d1726; }
+body.subpage td.invalid { color: var(--red); }
+body.subpage td.valid { color: var(--green); }
+#plot { display: block; width: 100%; height: 180px; border: 1px solid var(--border); border-radius: var(--radius-small); background: var(--surface-soft); }
 #converged { display: none; margin-top: 12px; padding: 12px 0; border-top: 1px solid var(--green); color: var(--green); }
-#converged strong { font-size: 1.4rem; }
-.small { font-size: .85rem; color: var(--muted); }
+#converged strong { font-size: 1.4rem; font-family: var(--mono); }
+body.subpage .small { font-size: 12px; color: var(--muted); }
 .hidden { display: none !important; }
 @media (max-width: 680px) {
     .controls { grid-template-columns: 1fr; }
@@ -71,7 +50,7 @@ td.valid { color: var(--green); }
 }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="prawnceiver.jpg" alt="Prawnsceiver">

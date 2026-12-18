@@ -1,0 +1,234 @@
+/* Shared sub-page design layer (history, AIS, ADS-B, APRS, ACARS, Orbcomm,
+ * ISM, POCSAG, DAB, console, tuner). Loaded AFTER dashboard.css on every
+ * sub-page: the PR #4 design tokens (:root variables), base element styles
+ * (body background/font, links, focus-visible, scrollbars) and the .btn /
+ * .field component classes come from dashboard.css; this file adds the
+ * patterns all sub-pages share so the per-page inline <style> blocks only
+ * carry genuinely page-specific rules (maps, icons, slideshows).
+ *
+ * Everything is scoped under body.subpage so nothing leaks into the
+ * dashboard. Colours are the dashboard tokens — never raw hex — so the
+ * whole station re-themes from one place. Data tables stay monospace
+ * (var(--mono)); headings and UI text use the dashboard's sans font. */
+
+body.subpage {
+    max-width: 1800px;
+    margin: 0 auto;
+    padding: 0 16px 28px;
+}
+
+/* --- header spacing: nav.js styles the band itself (card look) --- */
+body.subpage #header {
+    margin: 16px 0 14px;
+}
+
+/* --- toolbar + stats line (present on most log pages) --- */
+body.subpage #toolbar {
+    display: flex;
+    gap: 14px;
+    align-items: center;
+    flex-wrap: wrap;
+    font-size: 13px;
+    color: var(--muted);
+    margin: 0 0 10px;
+}
+body.subpage #toolbar label {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+body.subpage #toolbar select {
+    background: var(--surface-raised);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-small);
+    padding: 4px 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+}
+body.subpage #toolbar select:hover {
+    border-color: var(--accent);
+}
+body.subpage #stats {
+    color: var(--blue);
+    font-size: 13px;
+    font-family: var(--mono);
+    margin-bottom: 10px;
+}
+
+/* --- section headings --- */
+body.subpage h2 {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+    margin: 20px 0 8px;
+}
+body.subpage h2 .cnt,
+body.subpage .cnt {
+    color: var(--blue);
+    font-family: var(--mono);
+    font-weight: 400;
+}
+body.subpage .section-title {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+    margin: 18px 0 8px;
+}
+
+/* --- data tables: card look, sticky head, monospace data --- */
+body.subpage table {
+    width: 100%;
+    border-collapse: separate;
+    border-spacing: 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-small);
+    /* clip (not hidden): rounds the corners without creating a scroll
+     * container, so the sticky table head keeps working */
+    overflow: clip;
+    font-family: var(--mono);
+    font-size: 12.5px;
+    margin-bottom: 18px;
+}
+body.subpage th {
+    text-align: left;
+    color: var(--muted);
+    font-weight: 600;
+    border-bottom: 1px solid var(--border-strong);
+    padding: 7px 10px;
+    position: sticky;
+    top: 0;
+    background: var(--surface-raised);
+    z-index: 1;
+    white-space: nowrap;
+}
+body.subpage td {
+    padding: 5px 10px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    white-space: nowrap;
+    vertical-align: top;
+}
+body.subpage tr:last-child td {
+    border-bottom: none;
+}
+body.subpage tbody tr:hover td {
+    background: var(--surface-hover);
+}
+body.subpage td.txt {
+    white-space: normal;
+    word-break: break-all;
+}
+
+/* --- shared text roles (timestamps, muted/empty cells, raw dumps) --- */
+/* NB: dashboard.css defines a global .muted (flex:1, 11px) for its own
+ * panels — every property is re-set here so table cells are unaffected. */
+body.subpage .muted {
+    flex: none;
+    font-size: inherit;
+    color: var(--faint);
+    padding: 12px;
+}
+body.subpage .t {
+    color: var(--faint);
+}
+body.subpage .na {
+    color: var(--faint);
+}
+body.subpage .hint {
+    color: var(--faint);
+    font-size: 12px;
+    font-weight: 400;
+}
+body.subpage .hex,
+body.subpage .nmea,
+body.subpage .raw {
+    color: var(--faint);
+    font-size: 11px;
+}
+body.subpage .name,
+body.subpage .reg {
+    color: var(--green);
+    font-weight: 700;
+}
+body.subpage .pos a {
+    color: var(--blue);
+    text-decoration: none;
+}
+body.subpage .pos a:hover {
+    text-decoration: underline;
+}
+
+/* --- buttons: bare <button> gets the secondary look; .danger is red --- */
+body.subpage button {
+    background: var(--surface-raised);
+    color: var(--text);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-small);
+    padding: 6px 12px;
+    min-height: 34px;
+    font-size: 13px;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+}
+body.subpage button:hover:not(:disabled) {
+    background: var(--surface-hover);
+    border-color: var(--accent);
+}
+body.subpage button:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+body.subpage button.primary {
+    background: rgba(94, 234, 212, 0.12);
+    border-color: var(--accent-strong);
+    color: var(--accent);
+}
+body.subpage button.primary:hover:not(:disabled) {
+    background: rgba(94, 234, 212, 0.20);
+}
+body.subpage button.danger {
+    background: rgba(251, 113, 133, 0.12);
+    border-color: var(--red);
+    color: var(--red);
+}
+body.subpage button.danger:hover:not(:disabled) {
+    background: rgba(251, 113, 133, 0.22);
+}
+
+/* --- generic card wrapper for registry/telemetry sections --- */
+body.subpage .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-bottom: 14px;
+}
+
+/* --- pager rows (history / ADS-B registry) --- */
+body.subpage .pager {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 8px 0 14px;
+    font-size: 13px;
+    color: var(--muted);
+}
+
+/* --- responsive: tables scroll sideways instead of breaking the layout --- */
+@media (max-width: 860px) {
+    body.subpage {
+        padding: 0 10px 20px;
+    }
+    body.subpage table {
+        display: block;
+        overflow-x: auto;
+        white-space: nowrap;
+    }
+    body.subpage th {
+        position: static;
+    }
+}

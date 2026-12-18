@@ -4,34 +4,23 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOAAh's CrabArk — 433 MHz ISM Sensors</title>
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/subpage.css">
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; }
-#header { margin: 0 -15px 12px; }
-#stats { color: #4da6ff; font-size: 0.9em; margin-bottom: 10px; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85em; margin-bottom: 20px; }
-th { text-align: left; color: #888; border-bottom: 1px solid #0f3460; padding: 4px 6px; position: sticky; top: 0; background: #1a1a2e; }
-td { padding: 3px 6px; border-bottom: 1px solid #16213e; white-space: nowrap; }
-td.txt { white-space: normal; word-break: break-all; }
-tr:hover td { background: #16213e; }
-.t { color: #666; }
-.proto { color: #f39c12; }
-.id { color: #e0e0e0; font-weight: bold; }
-.temp { color: #53d769; font-weight: bold; }
-.hum { color: #4da6ff; }
-.batt-low { color: #e74c3c; font-weight: bold; }
-.batt-ok { color: #666; }
-.hex { color: #555; font-size: 0.85em; }
-.muted { color: #666; padding: 10px; }
+/* Page-specific: sensor value colors + history popup.
+ * Shared styles: subpage.css. Tokens: dashboard.css. */
+.proto { color: var(--amber); }
+.id { color: var(--text); font-weight: 700; }
+.temp { color: var(--green); font-weight: 700; }
+.hum { color: var(--blue); }
+.batt-low { color: var(--red); font-weight: 700; }
+.batt-ok { color: var(--faint); }
 #sensorswrap { margin-bottom: 14px; }
-#sensorswrap h2 { font-size: 1.05em; color: #53d769; margin-bottom: 6px; font-weight: normal; }
-#sensorswrap h2 .cnt { color: #4da6ff; }
-#ismgraph { position: fixed; background: #16213e; border: 1px solid #0f3460; padding: 6px; z-index: 20; pointer-events: none; }
-#ismgraph-title { color: #4da6ff; margin-bottom: 4px; }
-.hint { color: #666; font-size: 0.85em; font-weight: normal; }
+#ismgraph { position: fixed; background: var(--surface-raised); border: 1px solid var(--border-strong); border-radius: var(--radius-small); box-shadow: 0 6px 18px rgba(0,0,0,0.6); padding: 8px; z-index: 20; pointer-events: none; }
+#ismgraph-title { color: var(--blue); margin-bottom: 4px; font-size: 13px; }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">

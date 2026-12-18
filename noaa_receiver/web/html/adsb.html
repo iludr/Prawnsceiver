@@ -4,76 +4,57 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NOAAh's CrabArk — ADS-B Aircraft Tracking</title>
+<link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/subpage.css">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: monospace; font-size: 16px; background: #1a1a2e; color: #e0e0e0; padding: 0 15px 12px; }
-#header { margin: 0 -15px 12px; }
-#toolbar { display: flex; gap: 15px; font-size: 0.85em; color: #888; margin-bottom: 8px; align-items: center; flex-wrap: wrap; }
-#toolbar label { cursor: pointer; }
-#toolbar select { background: #0f3460; color: #e0e0e0; border: 1px solid #53d769; border-radius: 3px; font-family: monospace; padding: 1px 4px; }
-#stats { color: #4da6ff; font-size: 0.9em; margin-bottom: 10px; }
-table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
-th { text-align: left; color: #888; border-bottom: 1px solid #0f3460; padding: 4px 6px; position: sticky; top: 0; background: #1a1a2e; }
-td { padding: 3px 6px; border-bottom: 1px solid #16213e; white-space: nowrap; }
-tr:hover td { background: #16213e; }
-.t { color: #666; }
-.df { color: #4da6ff; }
-.type { color: #888; }
-.icao { color: #e0e0e0; }
-.cs { color: #53d769; font-weight: bold; }
-.pos a { color: #4da6ff; text-decoration: none; }
-.pos a:hover { text-decoration: underline; }
-.na { color: #555; }
-.hex { color: #555; font-size: 0.75em; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
-.muted { color: #666; padding: 10px; }
+/* Page-specific: split map/registry layout, sticky callsign column,
+ * selection states, plane icons. Shared styles: subpage.css. Tokens: dashboard.css. */
+.df { color: var(--blue); }
+.type { color: var(--muted); }
+.cs { color: var(--green); font-weight: 700; }
+.hex { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 #toprow { display: flex; gap: 14px; align-items: flex-start; }
 #mapwrap { flex: 1 1 50%; min-width: 0; margin-bottom: 14px; }
 #regwrap { flex: 1 1 50%; min-width: 0; }
-#regwrap .regscroll { max-height: 460px; overflow: auto; border: 1px solid #0f3460; border-radius: 4px; }
+#regwrap .regscroll { max-height: 460px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-small); }
 /* sticky callsign column: always visible while scrolling right */
-#regwrap .regscroll td.cs, #regwrap .regscroll th.cs { position: sticky; left: 0; z-index: 2; background: #1a1a2e; box-shadow: 1px 0 0 #0f3460; }
-#regwrap .regscroll td.ck { position: sticky; left: 0; z-index: 2; background: #1a1a2e; }
+#regwrap .regscroll td.cs, #regwrap .regscroll th.cs { position: sticky; left: 0; z-index: 2; background: var(--surface); box-shadow: 1px 0 0 var(--border); }
+#regwrap .regscroll td.ck { position: sticky; left: 0; z-index: 2; background: var(--surface); }
 #regwrap .regscroll td.ck + td.cs, #regwrap .regscroll th.ck + th.cs { left: 30px; }
-tr:hover td.cs, tr:hover td.ck { background: #16213e; }
-/* selected plane (registry row click <-> map marker click) */
-#regrows tr.sel td { background: #16294e; }
-#regrows tr.sel td.cs { background: #16294e; }
-.planeIcon.sel { border: 2px solid #f1c40f; border-radius: 50%; box-sizing: border-box; }
+#regwrap .regscroll tr:hover td.cs, #regwrap .regscroll tr:hover td.ck { background: var(--surface-hover); }
+/* selected plane (registry row click <-> map marker click): opaque so the
+ * sticky cells never let scrolled-under rows show through */
+#regrows tr.sel td { background: #19283f; }
+#regrows tr.sel td.cs, #regrows tr.sel td.ck { background: #19283f; }
+.planeIcon.sel { border: 2px solid var(--amber); border-radius: 50%; box-sizing: border-box; }
 @media (max-width: 1100px) { #toprow { flex-direction: column; } #mapwrap, #regwrap { flex: 1 1 auto; width: 100%; } }
-#mapinfo { font-size: 0.85em; color: #888; margin: 4px 0 6px; display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
-#mapctrl { font-size: 0.85em; color: #888; margin: 0 0 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#mapinfo { font-size: 13px; color: var(--muted); margin: 4px 0 6px; display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+#mapctrl { font-size: 13px; color: var(--muted); margin: 0 0 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 #covhours { width: 140px; vertical-align: middle; }
 #covhours:disabled { opacity: 0.35; }
 #covall { vertical-align: middle; }
-#fitbtn, #trackmode-btn { background: #0f3460; color: #4da6ff; border: 1px solid #4da6ff; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; padding: 1px 8px; }
-#fitbtn:hover, #trackmode-btn:hover { background: #16294e; }
-.pgbtn { background: #0f3460; color: #4da6ff; border: 1px solid #4da6ff; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; padding: 1px 8px; }
-.pgbtn:hover { background: #16294e; }
-.pgbtn:disabled { opacity: 0.35; cursor: default; }
-#trackmode-hint { font-size: 0.8em; color: #888; margin-left: 8px; }
-#map { height: 460px; border: 1px solid #0f3460; border-radius: 4px; background: #000; }
+#trackmode-hint { font-size: 12px; color: var(--muted); margin-left: 8px; }
+#map { height: 460px; border: 1px solid var(--border); border-radius: var(--radius-small); background: #000; }
 .leaflet-tile { filter: brightness(0.9) saturate(0.85); }
-.leaflet-container { background: #000; font-family: monospace; }
+.leaflet-container { background: #000; font-family: var(--mono); }
 .planeIcon { position: relative; width: 28px; height: 28px; }
 .planeIcon .rot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .planeIcon svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,0.9)); }
-.planeIcon .lbl { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 10px monospace; color: #e0e0e0; text-shadow: 0 1px 2px #000, 0 0 2px #000; pointer-events: none; }
+.planeIcon .lbl { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); white-space: nowrap; font-family: var(--mono); font-size: 10px; color: var(--text); text-shadow: 0 1px 2px #000, 0 0 2px #000; pointer-events: none; }
 /* military planes blink (in their altitude color) */
 @keyframes milblink { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }
 .planeIcon.mil .rot { animation: milblink 1s infinite; }
-.milbadge { color: #e74c3c; font-weight: bold; }
-#maplegend { font-size: 0.85em; }
-#regwrap h2 { font-size: 1.05em; color: #53d769; margin-bottom: 6px; font-weight: normal; }
-#regwrap h2 .cnt { color: #4da6ff; }
-#regwrap details { color: #4da6ff; }
-#regwrap summary { cursor: pointer; color: #4da6ff; }
+.milbadge { color: var(--red); font-weight: bold; }
+#maplegend { font-size: 13px; }
+#regwrap details { color: var(--blue); }
+#regwrap summary { cursor: pointer; color: var(--blue); }
 #regwrap summary:hover { text-decoration: underline; }
 #regwrap .regmsgs { margin: 4px 0 2px 12px; width: auto; }
-#regwrap .regmsgs td { font-size: 0.8em; }
+#regwrap .regmsgs td { font-size: 11px; }
 </style>
 </head>
-<body>
+<body class="subpage">
 <div id="header">
     <div class="head-left">
         <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver">
@@ -101,7 +82,7 @@ tr:hover td.cs, tr:hover td.ck { background: #16213e; }
 <div id="mapwrap">
     <div id="mapinfo">
         <span id="mapstats">map: waiting for aircraft positions…</span>
-        <span id="maplegend" title="Airborne marker color is an altitude gradient: orange = low, violet = very high (up to 45k ft). Grey = on the ground. Blinking = military (ICAO 24-bit block heuristic), in its altitude color.">legend: <span style="color:#f39c12">●</span> low alt → <span style="color:#b39ddb">●</span> high alt <span style="color:#888888">●</span> ground · blinking = military <span class="milbadge">🪖</span> · ⚫ station, rings every 50 km</span>
+        <span id="maplegend" title="Airborne marker color is an altitude gradient: orange = low, violet = very high (up to 45k ft). Grey = on the ground. Blinking = military (ICAO 24-bit block heuristic), in its altitude color.">legend: <span style="color:var(--amber)">●</span> low alt → <span style="color:var(--violet)">●</span> high alt <span style="color:var(--faint)">●</span> ground · blinking = military <span class="milbadge">🪖</span> · ⚫ station, rings every 50 km</span>
         <button id="fitbtn" title="Zoom/pan the map to all aircraft">&#8690; fit aircraft</button>
     </div>
     <div id="mapctrl">
@@ -129,14 +110,14 @@ tr:hover td.cs, tr:hover td.ck { background: #16213e; }
     <tbody id="regrows"><tr><td colspan="13" class="muted">Loading aircraft registry…</td></tr></tbody>
     </table>
     </div>
-    <div id="regpager" style="margin-top:6px;display:none;">
-        <button id="reg-prev" class="pgbtn">&#9664; newer</button>
-        <span id="reg-pageinfo" style="color:#888;margin:0 8px;"></span>
-        <button id="reg-next" class="pgbtn">older &#9654;</button>
+    <div id="regpager" class="pager" style="display:none;">
+        <button id="reg-prev">&#9664; newer</button>
+        <span id="reg-pageinfo" style="color:var(--faint);"></span>
+        <button id="reg-next">older &#9654;</button>
     </div>
 </div>
 </div>
-<h2 style="font-size:1.05em;color:#53d769;margin:4px 0 6px;font-weight:normal;">📡 Frame log (live)</h2>
+<h2>📡 Frame log (live)</h2>
 <table><thead><tr>
     <th>time</th><th>DF</th><th>type</th><th>ICAO</th><th>callsign</th>
     <th>position</th><th>alt</th><th>speed</th><th>track</th><th>vs</th><th>raw frame</th>
