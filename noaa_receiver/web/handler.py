@@ -40,6 +40,19 @@ from ..sdr.radio import (add_dongle, remove_dongle, set_dongle_adsb,
                         set_dongle_direct_sample, set_dongle_bias_tee,
                         usb_dongles, manager_dongle_list)
 
+def _dedicated_role(entry):
+    """Return the dedicated decoder role name for a dongle entry, or None.
+
+    Dedicated roles park the dongle on their band with a dedicated capture
+    thread — manual tune/scan/record/fit requests must be rejected for them.
+    Covers ALL roles: ais, orbcomm, aprs, pocsag, adsb, ism, acars, dab.
+    """
+    for role in ('ais', 'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism', 'acars', 'dab'):
+        if entry.get(role):
+            return role
+    return None
+
+
 def _dongle_list():
     """Dongle descriptors for status/dongles.json: primary first, then stable
     display order. Dongles are remote rtl_tcp servers keyed by their
@@ -1263,11 +1276,13 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             if entry is None:
                 self._send_json({"success": False, "error": "Unknown dongle"}, code=404)
                 return
-            if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') \
-                    or entry.get('pocsag') or entry.get('adsb'):
-                # A dongle dedicated to AIS or Orbcomm reception is parked
-                # on its mode's band - retuning it would stop reception
-                self._send_json({'success': False, 'error': 'Dongle is dedicated to AIS'}, code=400)
+            role = _dedicated_role(entry)
+            if role:
+                # A dongle dedicated to a decoder role is parked on its
+                # mode's band — retuning it would stop reception. Switch
+                # the dongle to Manual mode first (role dropdown on its card).
+                self._send_json({'success': False,
+                                 'error': f'Dongle is dedicated to {role.upper()} — switch to Manual mode first'}, code=400)
                 return
             # Optional demod (recorded) bandwidth override in kHz — the IQ
             # low-pass cutoff ahead of the FM discriminator. bw=auto clears.
@@ -1356,11 +1371,12 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             if entry is None:
                 self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
                 return
-            if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') \
-                    or entry.get('pocsag') or entry.get('adsb'):
-                # A dongle dedicated to AIS or Orbcomm reception is parked
-                # on its mode's band - scanning it would stop reception
-                self._send_json({'success': False, 'error': 'Dongle is dedicated to AIS'}, code=400)
+            role = _dedicated_role(entry)
+            if role:
+                # A dongle dedicated to a decoder role is parked on its
+                # mode's band — scanning it would stop reception
+                self._send_json({'success': False,
+                                 'error': f'Dongle is dedicated to {role.upper()} — switch to Manual mode first'}, code=400)
                 return
             if (query.get('stop') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes'):
                 stopped = scan.stop_scan(dev)
@@ -1419,11 +1435,11 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             if entry is None:
                 self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
                 return
-            if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') \
-                    or entry.get('pocsag') or entry.get('adsb'):
-                # A dedicated capture thread (AIS/Orbcomm/APRS/POCSAG/
-                # ADS-B) does not record raw IQ
-                self._send_json({'success': False, 'error': 'Dongle is in a dedicated role (AIS/Orbcomm/APRS/POCSAG)'}, code=400)
+            role = _dedicated_role(entry)
+            if role:
+                # A dedicated capture thread does not record raw IQ
+                self._send_json({'success': False,
+                                 'error': f'Dongle is in dedicated {role.upper()} role — raw IQ recording needs Manual mode'}, code=400)
                 return
             stop = (query.get('stop') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
             set_manual_recording(dev, not stop)
@@ -1500,9 +1516,10 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             if entry is None:
                 self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
                 return
-            if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') \
-                    or entry.get('pocsag') or entry.get('adsb'):
-                self._send_json({'success': False, 'error': 'Dongle is dedicated to AIS/Orbcomm'}, code=400)
+            role = _dedicated_role(entry)
+            if role:
+                self._send_json({'success': False,
+                                 'error': f'Dongle is dedicated to {role.upper()} — switch to Manual mode first'}, code=400)
                 return
             result = scan.fit_bandwidth(dev)
             self._send_json(result, code=200 if result.get('success') else 409)
