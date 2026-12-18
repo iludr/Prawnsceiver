@@ -104,8 +104,12 @@ def live_audio_demod(entry, did, c, freq_now, dst, only_if_listeners=False):
     without demodulating, when only_if_listeners is set and nobody is
     listening on /audio/ (the dedicated roles demodulate ONLY for live
     listening, so the CPU is spent only while someone listens; the
-    satellite thread always demodulates — the pass WAV needs it)."""
-    if only_if_listeners and not entry['la'].get('listeners'):
+    satellite thread always demodulates — the pass WAV needs it).
+    Audio recording (state.manual_audio_recording) also forces
+    demodulation even with no listeners."""
+    with state.status_lock:
+        audio_rec_active = did in state.manual_audio_recording
+    if only_if_listeners and not entry['la'].get('listeners') and not audio_rec_active:
         return b''
     with state.status_lock:
         mode = state.manual_dongle_mode.get(did)
@@ -1448,6 +1452,50 @@ def set_dongle_paused(did, on):
     return True
 
 
+def set_manual_audio_recording(did, on):
+    """Start/stop one dongle's manual AUDIO recording (dashboard "Record
+    Audio" button). Records only the demodulated PCM (the same audio that
+    feeds the live audio ring) to a standalone WAV — not the raw IQ.
+    Works in EVERY role, dedicated decode roles included: the flag is
+    pushed to the worker via the cfg frame (like manual_recording) so
+    live_audio_demod demodulates even with no listeners. The WAV file
+    itself is opened here in the MASTER process and written via
+    state.push_live_audio (state.audio_rec_feed) — the capture-loop
+    process only needs the flag. Unknown id: False."""
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return False
+    if on:
+        with state.status_lock:
+            if did in state.manual_audio_recording:
+                return True  # already recording
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            safe_id = did.replace(':', '-').replace('/', '_')
+            path = os.path.join(RECORD_LOCAL_DIR, f"Audio_{safe_id}_{ts}.wav")
+            n = 1
+            while os.path.exists(path):
+                n += 1
+                path = os.path.join(RECORD_LOCAL_DIR, f"Audio_{safe_id}_{ts}-{n}.wav")
+            try:
+                wav = wave.open(path, 'wb')
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(AUDIO_RATE)
+            except Exception as e:
+                state.log_console(f"Cannot open audio recording {path}: {e}", "error")
+                return False
+            now = time.time()
+            state.manual_audio_recording[did] = now
+            state.audio_rec_files[did] = {"wav": wav, "path": path, "start_ts": now,
+                                          "tuned_hz": entry.get('tuned_hz')}
+        state.log_console(f"🎙 Audio recording started (dongle {did}): {path}")
+    else:
+        state.audio_rec_stop(did)
+    if DONGLE_WORKER_PROCESSES and did in _workers:
+        _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
+    return True
+
+
 def set_manual_recording(did, on):
     """Start/stop one dongle's manual raw-IQ recording (dashboard Record
     button). The flag lives in state.manual_recording, but with
@@ -1519,6 +1567,7 @@ def _worker_cfg(did):
         cfg['manual_mode'] = state.manual_dongle_mode.get(did)
         with state.status_lock:
             cfg['manual_recording'] = did in state.manual_recording
+            cfg['manual_audio_recording'] = did in state.manual_audio_recording
         return cfg
 
 
@@ -1614,6 +1663,17 @@ def _worker_reader(did, conn):
                                 entry['tuned_hz'] = msg['tuned_hz']
                             if entry.get('paused'):
                                 entry['connected'] = False
+                        # A manual audio recording must not span two tunes
+                        # (same rule as the raw-IQ recording): the worker
+                        # retuned, so stop it here in the master, where the
+                        # WAV file lives, and push the cleared flag back.
+                        rec = state.audio_rec_files.get(did)
+                        if rec is not None and msg.get('tuned_hz'):
+                            if not rec.get('tuned_hz'):
+                                rec['tuned_hz'] = msg['tuned_hz']
+                            elif msg['tuned_hz'] != rec['tuned_hz']:
+                                state.audio_rec_stop(did)
+                                _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
                         if 'manual_recording' in msg:
                             # the worker owns the capture loop, so it also
                             # clears the flag on stop/cap/retune — mirror
@@ -1682,6 +1742,9 @@ def _worker_reader(did, conn):
     if entry is not None:
         with entry['lock']:
             entry['connected'] = False
+    # the worker owned the capture loop — no more PCM will arrive, so
+    # close the master's audio recording WAV for this dongle (if any)
+    state.audio_rec_stop(did)
     with _workers_lock:
         w = _workers.pop(did, None)
     if w:
@@ -2501,6 +2564,8 @@ def sdr_capture_thread(did):
                             with state.status_lock:
                                 state.manual_recording.pop(did, None)
                             finalize_manual_rec()
+                            # same rule for the demodulated-audio WAV
+                            state.audio_rec_stop(did)
                         if entry.get('usb_idx') is not None and not direct:
                             # rtl_sdr cannot retune live: break to the
                             # reconnect loop, which respawns it on the
@@ -2592,6 +2657,7 @@ def sdr_capture_thread(did):
         _kill_rtl_sdr(entry.pop('proc', None))
         close_wav()
         finalize_manual_rec()
+        state.audio_rec_stop(did)
         if entry.get('closed') or entry.get('ais') or entry.get('orbcomm') \
                 or entry.get('aprs') or entry.get('pocsag') or entry.get('adsb') \
                 or entry.get('ism') or entry.get('acars') or entry.get('dab') \

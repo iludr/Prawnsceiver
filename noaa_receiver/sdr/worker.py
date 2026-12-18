@@ -82,6 +82,7 @@ def main():
     state.sdrs[did] = entry
 
     # ---- forwarding hooks: ship everything the master needs ----
+    state.is_worker = True   # push_live_audio must not write the master's WAV here
     radio._wf_row_hook = lambda seq, row: _send_framed(
         sock, 3, seq.to_bytes(4, 'big') + row)
     state.log_hook = lambda msg, level: _send_json(
@@ -177,6 +178,14 @@ def main():
                                 state.manual_recording[did] = True
                             else:
                                 state.manual_recording.pop(did, None)
+                        if 'manual_audio_recording' in msg:
+                            # flag only — the WAV file lives in the master;
+                            # this makes live_audio_demod demodulate even
+                            # with no listeners (dedicated roles)
+                            if msg['manual_audio_recording']:
+                                state.manual_audio_recording[did] = time.time()
+                            else:
+                                state.manual_audio_recording.pop(did, None)
                     if msg.get('paused') and not was_paused:
                         # Pause landed while a capture thread is streaming:
                         # the master cannot reach this process's rtl_tcp

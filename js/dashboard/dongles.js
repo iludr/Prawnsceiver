@@ -383,6 +383,32 @@ function ensureDongleCard(d) {
             .catch(() => toast('Record failed: receiver unreachable', true));
     };
     recRow.appendChild(recBtn);
+    // Manual AUDIO recording (/record_audio): captures this dongle's
+    // DEMODULATED audio (the same PCM the Listen button plays) to a
+    // standalone WAV until stopped. Works in EVERY role — dedicated
+    // decode roles included — unlike the raw-IQ Record button above,
+    // so it stays visible when that one is hidden.
+    const audioBtn = document.createElement('button');
+    audioBtn.textContent = '\uD83C\uDF99 Audio';
+    audioBtn.title = 'Record this dongle\'s demodulated audio (what Listen plays) to a WAV file — works in any role; the file lands in the recordings dir (path in the console log)';
+    audioBtn.className = 'btn btn-secondary btn-compact';
+    audioBtn.type = 'button';
+    const sn_area = d.id;
+    audioBtn.onclick = () => {
+        const cur = !!(dongleCards[sn_area] && dongleCards[sn_area].lastD && dongleCards[sn_area].lastD.manual_audio_recording);
+        fetch('/record_audio?d=' + encodeURIComponent(sn_area) + (cur ? '&stop=1' : ''))
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    toast(cur ? 'Audio recording stopped — the WAV is finalized in the recordings dir (path in the console log)'
+                              : `Recording audio on dongle ${d.index}${d.primary ? ' \u2605' : ''} \u2014 stop it (or wait for the cap) to finalize the WAV`);
+                } else {
+                    toast('Audio record failed: ' + (data.error || 'unknown error'), true);
+                }
+            })
+            .catch(() => toast('Audio record failed: receiver unreachable', true));
+    };
+    recRow.appendChild(audioBtn);
     // Manual frequency override: 1 kHz steps (input + Tune), quick
     // nudges, and Sync to rejoin the shared frequency
     const tuneRow = document.createElement('div');
@@ -1000,7 +1026,7 @@ function ensureDongleCard(d) {
     c = dongleCards[d.id] = {
         cardEl: card,
         sigVal, sigFill, tlCtx: tl.getContext('2d'),
-        hist: [], recLed, recTxt, recBtn, info, listenBtn, roleSel, gainBtn, autoSatRow, autoSatBox, aprsIssRow, aprsIssBox, aprsLasarRow, aprsLasarBox, pauseBtn, dinput, lastD: d, lastHistTs: 0,
+        hist: [], recLed, recTxt, recBtn, audioBtn, info, listenBtn, roleSel, gainBtn, autoSatRow, autoSatBox, aprsIssRow, aprsIssBox, aprsLasarRow, aprsLasarBox, pauseBtn, dinput, lastD: d, lastHistTs: 0,
         bandTxt, bwInput, tuneRow, nudgeRow, nudgeRow2, tuneHint, dsRow, dsBox, biasRow, biasBox, bwRow, scanRow, scanRow2, scanFrom, scanTo, scanStep, scanBtn, scanTxt,
         idLed, freqLine, secTune, secMode, secBw, secScan, modeRow, modeSel, modeHint,
     };
@@ -1099,6 +1125,18 @@ function updateDongleCard(d) {
         recBtnTxt = '⏹ Stop Rec';
     }
     if (c.recBtn._last !== recBtnTxt) { c.recBtn._last = recBtnTxt; c.recBtn.textContent = recBtnTxt; }
+    // Audio Record button mirrors the manual audio flag, counting up
+    // from audio_rec_since while active (the WAV finalizes on stop,
+    // on the cap, or when the dongle retunes)
+    const audioOn = !!d.manual_audio_recording;
+    let audioBtnTxt = '\uD83C\uDF99 Audio';
+    if (audioOn && d.audio_rec_since) {
+        const el = Math.max(0, Math.floor(Date.now() / 1000 - d.audio_rec_since));
+        audioBtnTxt = '⏹ ' + Math.floor(el / 60) + ':' + String(el % 60).padStart(2, '0');
+    } else if (audioOn) {
+        audioBtnTxt = '⏹ Stop Audio';
+    }
+    if (c.audioBtn._last !== audioBtnTxt) { c.audioBtn._last = audioBtnTxt; c.audioBtn.textContent = audioBtnTxt; }
     // Raw recording finished → wait for the zip, then download
     // it automatically (the server builds it a few seconds
     // after the stop; the wait also covers the retune and

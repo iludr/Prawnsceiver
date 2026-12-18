@@ -4,10 +4,12 @@ Other modules access this state as `state.foo` (attribute access on this
 module object), which avoids `global` declarations entirely.
 """
 import threading
+import time
 from collections import deque
 from datetime import datetime
 
-from .config import ISS_SSTV_HZ, METEOR_LRPT_HZ, WATERFALL_ROWS
+from .config import (AUDIO_REC_MAX_SECS, ISS_SSTV_HZ, METEOR_LRPT_HZ,
+                     WATERFALL_ROWS)
 
 # State
 waterfall_buffer = deque(maxlen=WATERFALL_ROWS)
@@ -36,9 +38,26 @@ LIVE_AUDIO_CHUNKS = 2048  # ~4s of live audio retained
 # master process instead of (only) the local buffers. None in the master.
 log_hook = None
 audio_hook = None
+# True only inside a per-dongle worker process (set by sdr/worker.py).
+# The worker forwards live audio to the master via audio_hook and must
+# NOT write the manual audio recording itself — the WAV file is opened
+# and written in the MASTER process (audio_rec_files below), which sees
+# every PCM block through its own push_live_audio call (frame-6 handler).
+is_worker = False
 
 def push_live_audio(entry, pcm):
-    """Append a demodulated PCM block to a dongle entry's live audio ring."""
+    """Append a demodulated PCM block to a dongle entry's live audio ring.
+    In the master process this also feeds the dongle's manual AUDIO
+    recording (dashboard "Record Audio" button) — the single choke point
+    every capture thread (satellite + all dedicated decode roles) funnels
+    through, in whichever process owns the capture loop. Workers skip the
+    write (is_worker): they forward the PCM to the master via audio_hook,
+    and the master's own push_live_audio call records it there."""
+    if not is_worker:
+        try:
+            audio_rec_feed(entry.get('id'), pcm)
+        except Exception:
+            pass
     ring = entry['la']
     with ring['cond']:
         ring['data'].append(pcm)
@@ -53,6 +72,54 @@ def push_live_audio(entry, pcm):
             audio_hook(pcm)
         except Exception:
             pass
+
+def audio_rec_feed(did, pcm):
+    """Write one demodulated PCM block to the dongle's manual audio
+    recording WAV, if one is active. Master process only (see
+    push_live_audio): the handle lives in audio_rec_files[did], opened by
+    radio.set_manual_audio_recording when the button is pressed. Enforces
+    the AUDIO_REC_MAX_SECS cap so a forgotten recording cannot fill the
+    disk; a write error stops the recording instead of logging one error
+    per block."""
+    if not did or not pcm:
+        return
+    with status_lock:
+        rec = audio_rec_files.get(did)
+        active = did in manual_audio_recording
+    if rec is None:
+        return
+    if not active:
+        audio_rec_stop(did)
+        return
+    if time.time() - rec['start_ts'] >= AUDIO_REC_MAX_SECS:
+        log_console(f"🎙 Audio recording reached the {AUDIO_REC_MAX_SECS:.0f} s cap "
+                    f"(dongle {did}) — stopping", "warn")
+        audio_rec_stop(did)
+        return
+    try:
+        rec['wav'].writeframes(pcm)
+    except Exception as e:
+        log_console(f"Audio recording write error (dongle {did}): {e} — stopping", "error")
+        audio_rec_stop(did)
+
+def audio_rec_stop(did):
+    """Stop the dongle's manual audio recording: close the WAV (finalizing
+    its header), clear the flag, log the duration. Idempotent and safe in
+    any process — inside a worker there is no file handle, so only the
+    worker's local flag copy is cleared, silently (the master closes its
+    own file when it learns about the stop via the retune/status paths).
+    Logs only when a file was actually open."""
+    with status_lock:
+        rec = audio_rec_files.pop(did, None)
+        was_active = manual_audio_recording.pop(did, None) is not None
+    if rec is not None:
+        try:
+            rec['wav'].close()
+            dur = time.time() - rec['start_ts']
+            log_console(f"🎙 Audio recording stopped (dongle {did}): "
+                        f"{rec['path']} ({dur:.0f}s)")
+        except Exception as e:
+            log_console(f"Audio WAV close error (dongle {did}): {e}", "error")
 
 # Debug console ring buffer (served at /console)
 console_buffer = deque(maxlen=100)
@@ -100,6 +167,17 @@ manual_dongle_mode = {}
 # to WAV outside passes too. Named after the tune ("Manual_<freq>_MHz"), so
 # the file is never attributed to a satellite pass. Cleared per dongle.
 manual_recording = {}
+# Manual AUDIO recording (dashboard "Record Audio" button, dongle id ->
+# start timestamp): while set, the demodulated audio (the same PCM that
+# feeds the live audio ring) is written to a standalone WAV file. Unlike
+# manual_recording (raw IQ), this captures only the decoded sound with
+# the currently configured demodulator/bandwidth and works in EVERY role.
+# The flag is pushed to the worker via the cfg frame (so live_audio_demod
+# demodulates even with no listeners); the WAV handle itself lives in the
+# MASTER process only — audio_rec_files[did] = {"wav": ..., "path": ...,
+# "start_ts": ..., "tuned_hz": ...} — written via push_live_audio.
+manual_audio_recording = {}
+audio_rec_files = {}
 # Two satellite tracking modes (2026-10-25: they replace the single
 # auto-tracking mode). Every dongle carries a sat_mode ('meteor' or 'iss')
 # and follows ONLY the passes of that satellite family: the scheduler runs

@@ -136,7 +136,11 @@ def _scan_recordings(root, qualities, active_wav):
     recordings = []
     if os.path.exists(root):
         for f in sorted(os.listdir(root), reverse=True):
-            if f.endswith('.wav'):
+            # Audio_* are operator "Record Audio" captures, not pass
+            # recordings — keep them out of the pass history (no decode
+            # buttons, no in-progress play of a half-written WAV); the
+            # console log and the dongle card name the file instead.
+            if f.endswith('.wav') and not f.startswith('Audio_'):
                 path = os.path.join(root, f)
                 size = os.path.getsize(path)
                 has_png = os.path.exists(path.replace('.wav', '.png'))

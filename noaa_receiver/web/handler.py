@@ -37,6 +37,7 @@ from ..sdr.radio import (add_dongle, remove_dongle, set_dongle_adsb,
                         set_dongle_ism, set_dongle_pocsag, set_dongle_paused,
                         set_dongle_dab, set_dongle_gain_auto,
                         set_dongle_sat_mode, set_manual_recording,
+                        set_manual_audio_recording,
                         set_dongle_direct_sample, set_dongle_bias_tee,
                         usb_dongles, manager_dongle_list)
 
@@ -111,6 +112,12 @@ def _dongle_list():
                 "manual_recording": did in state.manual_recording,
                 "manual_rec_since": e.get("manual_rec_start"),
                 "manual_zip": e.get("manual_zip"),
+                # manual AUDIO recording (dashboard Record Audio button):
+                # flag + WAV live in the master process
+                "manual_audio_recording": did in state.manual_audio_recording,
+                "audio_rec_since": state.manual_audio_recording.get(did),
+                "audio_rec_file": (os.path.basename(state.audio_rec_files[did]["path"])
+                                   if did in state.audio_rec_files else None),
                 "wav": os.path.basename(e["wav_path"]) if e["wav_path"] else None,
                 "correction_hz": e.get("correction", 0),
                 "correction_src": e.get("correction_src", "none"),
@@ -1448,6 +1455,29 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             else:
                 state.log_console(f"⏺ Manual recording requested (dongle {dev}) — records the current tune until stopped")
             self._send_json({'success': True, 'manual_recording': not stop}, code=200)
+        elif self.path.split('?')[0] == '/record_audio':
+            # Manual AUDIO recording (dashboard "Record Audio" button):
+            # /record_audio?d=<id> records this dongle's DEMODULATED audio
+            # (the same PCM that feeds the live audio ring / Listen button)
+            # to a standalone WAV until stopped — works in EVERY role,
+            # dedicated decode roles included (unlike raw-IQ recording,
+            # which needs Manual mode). &stop=1 stops it. The WAV lands in
+            # the local recordings dir as Audio_<dongle>_<timestamp>.wav
+            # and is swept to the archive share by the usual stale-file
+            # fallback once it is quiet.
+            query = self._query()
+            dev = (query.get('d') or [''])[0]
+            if state.sdrs.get(dev) is None:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            stop = (query.get('stop') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
+            if not set_manual_audio_recording(dev, not stop):
+                self._send_json({'success': False,
+                                 'error': 'Could not start the audio recording'}, code=500)
+                return
+            state.log_console(f"🎙 Audio recording {'stop' if stop else 'start'} "
+                              f"requested (dongle {dev})")
+            self._send_json({'success': True, 'manual_audio_recording': not stop}, code=200)
         elif self.path.split('?')[0] == '/adsb_dongle':
             # Switch one dongle between satellite tracking and the
             # ADS-B role: /adsb_dongle?d=<id>&on=1 parks it on

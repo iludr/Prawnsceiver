@@ -154,6 +154,11 @@ LOCAL_CARRIER_BASEBAND_HZ = LOCAL_CARRIER_NOTCH_HZ - (METEOR_LRPT_HZ + SDR_OFFSE
 # disk (~4.8 MB/s at 2.4 Msps u8 IQ).
 MANUAL_REC_MAX_SECS = 120
 
+# Manual AUDIO recording (dashboard "Record Audio" button) cap: the
+# demodulated PCM runs at ~96 kB/s (48 kHz s16 mono), so 30 min is
+# ~170 MB — sized so a forgotten recording cannot fill the disk.
+AUDIO_REC_MAX_SECS = 1800
+
 # ISS only transmits SSTV during ARISS events; outside events its passes would
 # be recorded as empty WAVs (~350 MB/day). Set False to track ISS in the pass
 # list without recording it.
