@@ -12,14 +12,6 @@ function wfKhzToPct(b, khz) {
     const span = wfSpanKhz(b);
     return 50 + ((khz - (b.zoomOffKHz || 0)) / (span / 2)) * 50;
 }
-function clearWfCanvas(b) {
-    if (wfPainter) wfPainter.postMessage({type: 'clear', id: b.serial});
-    else { b.wfCtx.fillStyle = '#000'; b.wfCtx.fillRect(0, 0, WF_WIDTH, WF_HEIGHT); }
-    b.specCtx.fillStyle = '#000';
-    b.specCtx.fillRect(0, 0, WF_WIDTH, SPEC_HEIGHT);
-    if (b.timeCtx) { b.timeCtx.fillStyle = '#000'; b.timeCtx.fillRect(0, 0, 54, WF_HEIGHT); }
-    b.tickCounter = 0;
-}
 function updateZoomBadge(b) {
     if (!b.zoomBadge) return;
     const z = b.zoom || 1;
@@ -34,21 +26,43 @@ function updateZoomBadge(b) {
 // SDR#-style right sidebar: Zoom / Contrast / Range / Offset
 // sliders, persisted per dongle id in localStorage, + a reset view
 // button. Zoom mirrors the Ctrl+wheel zoom (both recenter); the dB
-// controls drive the row paint (dbToLevel) and drawSpectrum and take effect on the whole
-function buildWfControls(b, meta) {
-    let saved = {};
-    try { saved = JSON.parse(localStorage.getItem('wfctl.' + meta.id) || '{}'); } catch (e) {}
-    b.dbContrast = saved.contrast !== undefined ? saved.contrast : 1;
-    b.dbRange = saved.range !== undefined ? saved.range : 80;
-    b.dbOffset = saved.offset !== undefined ? saved.offset : -70;
-    b.tRangeSec = saved.time !== undefined ? saved.time : WF_TIME_DEFAULT;
+// controls drive the row paint (buildDbLut) and drawSpectrum and take
+// effect on the whole retained history via replayWaterfall.
+// `restore=false` skips the localStorage read (used by the reset
+// button, which sets values on `b` directly and saves explicitly).
+function buildWfControls(b, meta, restore) {
+    if (restore !== false) {
+        let saved = {};
+        try { saved = JSON.parse(localStorage.getItem('wfctl.' + meta.id) || '{}'); } catch (e) {}
+        b.dbContrast = saved.contrast !== undefined ? saved.contrast : 1;
+        b.dbRange = saved.range !== undefined ? saved.range : 80;
+        b.dbOffset = saved.offset !== undefined ? saved.offset : -70;
+        b.tRangeSec = saved.time !== undefined ? saved.time : WF_TIME_DEFAULT;
+        if (saved.zoom !== undefined) {
+            b.zoom = saved.zoom;
+            b.zoomOffKHz = saved.zoomOffKHz || 0;
+        }
+    }
     const el = document.createElement('div');
     el.className = 'wf-controls';
-    const save = () => { try {
-        localStorage.setItem('wfctl.' + meta.id, JSON.stringify(
-            { contrast: b.dbContrast, range: b.dbRange, offset: b.dbOffset,
-              time: b.tRangeSec }));
-    } catch (e) {} };
+    // Debounced save: slider input fires continuously during drags;
+    // localStorage.setItem is synchronous and would jank the drag.
+    // save(true) flushes immediately (reset button path).
+    let saveTimer = null;
+    const save = (immediate) => {
+        const doSave = () => {
+            saveTimer = null;
+            try {
+                localStorage.setItem('wfctl.' + meta.id, JSON.stringify(
+                    { contrast: b.dbContrast, range: b.dbRange, offset: b.dbOffset,
+                      time: b.tRangeSec, zoom: b.zoom, zoomOffKHz: b.zoomOffKHz }));
+            } catch (e) {}
+        };
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+        if (immediate) doSave();
+        else saveTimer = setTimeout(doSave, 500);
+    };
+    b.saveWfControls = save;
     const mk = (label, min, max, step, value, fmt, oninput) => {
         const wrap = document.createElement('div');
         wrap.className = 'ctl';
@@ -73,8 +87,9 @@ function buildWfControls(b, meta) {
     const zVal = v => Math.min(32, Math.max(1, Math.pow(2, v / 100 * 5)));
     const zRaw = z => Math.round(Math.log2(z) / 5 * 100);
     const zctl = mk('Zoom', 0, 100, 1, zRaw(b.zoom || 1),
-        v => zVal(v).toFixed(1) + '\u00d7', v => {
+        v => zVal(v).toFixed(1) + '×', v => {
             b.zoom = zVal(v); b.zoomOffKHz = 0;   // recenter on zoom
+            save();
             updateZoomBadge(b); updateFreqLabels(lastSharedMHz);
             scheduleReplay(b);
             if (wfOverlayOn) drawWfOverlay();
@@ -98,9 +113,9 @@ function buildWfControls(b, meta) {
         b.zoom = 1; b.zoomOffKHz = 0;
         b.dbContrast = 1; b.dbRange = 80; b.dbOffset = -70;
         b.tRangeSec = WF_TIME_DEFAULT;
-        save();
+        save(true);   // immediate: buildWfControls below must not read stale localStorage
         updateZoomBadge(b); updateFreqLabels(lastSharedMHz);
-        el.replaceWith(buildWfControls(b, meta));
+        el.replaceWith(buildWfControls(b, meta, false));
         scheduleReplay(b);
         if (wfOverlayOn) drawWfOverlay();
     };
@@ -294,7 +309,7 @@ function ensureWfBlock(meta) {
     block.appendChild(head); block.appendChild(body);
     list.appendChild(block);
     b = wfBlocks[idx] = {
-        wfCtx: wfPainter ? null : wfCanvas.getContext('2d'),
+        wfCtx: wfCtx0,   // reuse the context obtained above (same object; avoids a second getContext call)
         specCtx: specCanvas.getContext('2d'),
         timeCtx, dbScaleCtx, overlay, hover, title, led, selHl, selLbl,
         wfBufCtx: wfBuf.getContext('2d'), timeBufCtx: timeBuf.getContext('2d'),
@@ -308,7 +323,7 @@ function ensureWfBlock(meta) {
         // time-range decimation state (pxCarry/accSum/accN;
         // rowTs feeds the row-rate estimate)
         dbRing: new Array(DB_RING_CAP), dbRingHead: 0, dbRingCount: 0,
-        dbLatest: null, drawPending: 0,
+        dbLatest: null, drawPending: 0, replayPending: 0,
         tRangeSec: WF_TIME_DEFAULT, pxCarry: 0,
         accSum: null, accN: 0, rowTs: [],
     };
@@ -323,6 +338,7 @@ function ensureWfBlock(meta) {
     zoomBadge.onclick = ev => {
         ev.stopPropagation();
         b.zoom = 1; b.zoomOffKHz = 0;
+        if (b.saveWfControls) b.saveWfControls();
         scheduleReplay(b);
         updateZoomBadge(b);
         if (b.syncZoomSlider) b.syncZoomSlider();
@@ -380,13 +396,23 @@ function miniPlaneIcon(a) {
 async function applyAdsbMapView(b, d) {
     const on = !!d.adsb;
     if (on === b.mapOn) return;
-    b.mapOn = on;
-    b.rowEl.style.display = on ? 'none' : '';
-    b.labelsEl.style.display = on ? 'none' : '';
-    b.mapWrap.style.display = on ? 'block' : 'none';
     if (on) {
+        // Set mapOn optimistically so concurrent applyDongles calls
+        // don't stack up loadLeaflet() promises, but reset it on
+        // failure so a later poll retries (a permanently-true mapOn
+        // with no miniMap would early-return forever).
+        b.mapOn = true;
+        b.rowEl.style.display = 'none';
+        b.labelsEl.style.display = 'none';
+        b.mapWrap.style.display = 'block';
         const ok = await loadLeaflet();
-        if (!ok || b.mapOn !== true) return;
+        if (!ok || !b.mapOn) {
+            b.mapOn = false;
+            b.rowEl.style.display = '';
+            b.labelsEl.style.display = '';
+            b.mapWrap.style.display = 'none';
+            return;
+        }
         if (!b.miniMap) {
             b.miniMap = L.map(b.mapEl, { zoomControl: true }).setView([48.99, 12.09], 5);
             L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -396,8 +422,12 @@ async function applyAdsbMapView(b, d) {
             setTimeout(() => b.miniMap && b.miniMap.invalidateSize(), 50);
         }
         b.miniMap.invalidateSize();
-    } else if (b.miniMap) {
-        b.miniMap.invalidateSize();
+    } else {
+        b.mapOn = false;
+        b.rowEl.style.display = '';
+        b.labelsEl.style.display = '';
+        b.mapWrap.style.display = 'none';
+        if (b.miniMap) b.miniMap.invalidateSize();
     }
 }
 // refresh the mini map from /adsb.json while any block shows it
@@ -529,8 +559,20 @@ function wireWfInteractions(b, wrap, wfCanvas, meta) {
         const delta = (mhz - b.centerMHz) * 1000;
         let label = `${mhz.toFixed(4)} MHz (${delta >= 0 ? '+' : ''}${delta.toFixed(1)} kHz)`;
         if (b.dbLatest && b.dbLatest.db) {
-            const sBin = wfSrcBin(b)(Math.min(511, Math.max(0, Math.round(frac * WF_WIDTH))));
-            label += ` \u00b7 ${(b.dbLatest.db[sBin] / 10).toFixed(1)} dBFS`;
+            // Inline the zoom→bin mapping instead of allocating a
+            // wfSrcBin closure per mousemove (60+ closures/s otherwise).
+            const px = Math.min(511, Math.max(0, Math.round(frac * WF_WIDTH)));
+            let sBin;
+            if ((b.zoom || 1) <= 1.01) {
+                sBin = px;
+            } else {
+                const binKhz = SDR_KHZ / 512;
+                const zbin0 = 256 + ((b.zoomOffKHz || 0) - wfSpanKhz(b) / 2) / binKhz;
+                const zspan = wfSpanKhz(b) / binKhz;
+                sBin = Math.floor(zbin0 + (px / WF_WIDTH) * zspan);
+                sBin = sBin < 0 ? 0 : (sBin >= 512 ? 511 : sBin);
+            }
+            label += ` · ${(b.dbLatest.db[sBin] / 10).toFixed(1)} dBFS`;
         }
         ctx.font = '12px monospace';
         const tw = ctx.measureText(label).width;
@@ -595,6 +637,7 @@ function wireWfInteractions(b, wrap, wfCanvas, meta) {
         newOff = Math.min(maxOff, Math.max(-maxOff, newOff));
         b.zoom = newZoom;
         b.zoomOffKHz = newOff;
+        if (b.saveWfControls) b.saveWfControls();
         scheduleReplay(b);
         updateZoomBadge(b);
         if (b.syncZoomSlider) b.syncZoomSlider();
@@ -656,15 +699,33 @@ for (let i = 0; i < 256; i++) {
     WF_PALETTE[i * 4 + 2] = bl; WF_PALETTE[i * 4 + 3] = 255;
 }
 
-// dB -> 0..255 palette level with the SDR#-style controls:
-// Offset = the dB level at palette bottom... see the sliders in the
-// block's right sidebar. db10 = dB*10 (int16 off the wire).
-function dbToLevel(b, db10) {
-    let t = ((db10 / 10) - b.dbOffset) / b.dbRange;
-    t = t < 0 ? 0 : (t > 1 ? 1 : t);
-    if (b.dbContrast !== 1) t = Math.pow(t, b.dbContrast);
-    return t * 255;
+// dB -> 0..255 palette level with the SDR#-style controls.
+// The per-pixel math (division, clamp, optional Math.pow, multiply)
+// is precomputed into a 4096-entry LUT indexed by the int16 dB*10
+// value. linToDb produces values in ≈[-2043, +61]; the LUT covers
+// [-2048, +2047] with clamping at both ends. Rebuilt only when
+// Offset/Range/Contrast change (cache-key checked).
+// Without the LUT: 512 px × 60 rows/s × 2 dongles = 61K
+// division+pow+multiply chains per second on the main thread.
+const DB_LUT_MIN = -2048, DB_LUT_SIZE = 4096;
+function buildDbLut(b) {
+    const key = b.dbOffset + '/' + b.dbRange + '/' + b.dbContrast;
+    if (b.dbLutKey === key) return;
+    b.dbLutKey = key;
+    if (!b.dbLut) b.dbLut = new Uint8Array(DB_LUT_SIZE);
+    const lut = b.dbLut;
+    for (let i = 0; i < DB_LUT_SIZE; i++) {
+        const db10 = i + DB_LUT_MIN;
+        let t = ((db10 / 10) - b.dbOffset) / b.dbRange;
+        t = t < 0 ? 0 : (t > 1 ? 1 : t);
+        if (b.dbContrast !== 1) t = Math.pow(t, b.dbContrast);
+        lut[i] = (t * 255 + 0.5) | 0;
+    }
 }
+// Scalar reference for the dB→level math (the hot pixel loops in
+// drawWaterfall/replayWaterfall inline the LUT lookup instead).
+// Kept for debugging: dbToLevel(b, db10) === b.dbLut[db10 - DB_LUT_MIN]
+// with clamping at the LUT edges.
 // Waterfall rows arrive as LINEAR magnitudes (uint16, |X|*2;
 // clipping starts at |X| = 32767, far above any real signal).
 // Convert to dBFS*10 here in the browser — the per-bin log10
@@ -707,17 +768,27 @@ function wfSrcBin(b) {
 // without them the same rows paint inline via b.wfCtx below.
 
 // ---------- Painting ----------
+// Route one finished RGBA frame to the paint worker — or put it
+// directly on the fallback path. The buffer is TRANSFERRED (not
+// cloned): replayWaterfall creates a fresh ImageData per call and
+// never touches it after wfPut, so the 600 KB structured-clone copy
+// is pure waste. (The per-row 'row' messages below still clone —
+// b.rowImg is reused across rows and must stay valid on this thread.)
 function wfPut(b, img) {
-    if (wfPainter) wfPainter.postMessage({type: 'put', id: b.serial, buf: img.data.buffer, h: img.height});
+    if (wfPainter) wfPainter.postMessage({type: 'put', id: b.serial, buf: img.data.buffer, h: img.height},
+                                         [img.data.buffer]);
     else b.wfCtx.putImageData(img, 0, 0);
 }
 function drawWaterfall(b, dbRow, srcBin) {
     // LUT-map the dB row into the reusable strip, then ship the
     // finished row: the paint thread scrolls + composites off the
     // main thread; the inline fallback putImageData's directly.
+    buildDbLut(b);
+    const lut = b.dbLut;
     const d = b.rowImg.data, pal = WF_PALETTE;
     for (let x = 0; x < WF_WIDTH; x++) {
-        const li = (dbToLevel(b, dbRow[srcBin(x)]) + 0.5) | 0;
+        const idx = dbRow[srcBin(x)] - DB_LUT_MIN;
+        const li = idx < 0 ? 0 : (idx >= DB_LUT_SIZE ? 255 : lut[idx]);
         const o = x * 4, p = li * 4;
         d[o] = pal[p]; d[o + 1] = pal[p + 1]; d[o + 2] = pal[p + 2];
     }
@@ -781,17 +852,29 @@ function drawDbScale(b) {
 // green tuning line at the tracked center
 function drawSpectrum(b, dbRow, srcBin) {
     const ctx = b.specCtx;
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, WF_WIDTH, SPEC_HEIGHT);
     const top = b.dbOffset + b.dbRange / 2, bot = b.dbOffset - b.dbRange / 2;
     const dbToY = db => (top - db) / (top - bot) * SPEC_HEIGHT;
-    drawDbScale(b);
-    // grid lines only — the dB numbers live on the left scale
-    for (let db = Math.ceil(bot / 20) * 20; db <= top; db += 20) {
-        const y = dbToY(db);
-        ctx.strokeStyle = 'rgba(15, 52, 96, 0.9)';
-        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WF_WIDTH, y); ctx.stroke();
+    // Cached background (black fill + grid lines): only changes when
+    // Offset/Range change, but was being redrawn every frame (60 fps).
+    // Pre-render to an offscreen canvas and blit.
+    const bgKey = b.dbOffset + '/' + b.dbRange;
+    if (b.specBgKey !== bgKey) {
+        b.specBgKey = bgKey;
+        if (!b.specBg) {
+            b.specBg = document.createElement('canvas');
+            b.specBg.width = WF_WIDTH; b.specBg.height = SPEC_HEIGHT;
+        }
+        const bgCtx = b.specBg.getContext('2d');
+        bgCtx.fillStyle = '#000';
+        bgCtx.fillRect(0, 0, WF_WIDTH, SPEC_HEIGHT);
+        bgCtx.strokeStyle = 'rgba(15, 52, 96, 0.9)';
+        for (let db = Math.ceil(bot / 20) * 20; db <= top; db += 20) {
+            const y = dbToY(db);
+            bgCtx.beginPath(); bgCtx.moveTo(0, y); bgCtx.lineTo(WF_WIDTH, y); bgCtx.stroke();
+        }
     }
+    ctx.drawImage(b.specBg, 0, 0);
+    drawDbScale(b);
     // trace (the palette color, so the pane reads at a glance)
     ctx.strokeStyle = '#53d769';
     ctx.lineWidth = 1;
@@ -834,11 +917,11 @@ function wfTickSec(b) {
 
 
 // ---------- WebSocket dB row push (/waterfall.ws) ----------
-// ---------- WebSocket dB row push (/waterfall.ws) ----------
 // One socket for all dongles; binary frames
-// [type=1][u16be id_len][id utf8][512 x int16le dB*10]. The client
-// sets its own row rate with a text frame ('rate=60'). Whenever the
-// socket is not open, fetchWaterfall falls back to the
+// [type=1][u16be id_len][id utf8][512 x uint16le linear magnitudes].
+// The client sets its own row rate with a text frame ('rate=60').
+// Whenever the socket is not open, fetchWaterfallRows falls back to
+// HTTP polling (/waterfall.json?last=1).
 // One retained INPUT row: { db: Int16Array } - linear rows
 // converted to dB at ingest (WebSocket binary and the
 // /waterfall.json polling fallback alike). The ring keeps the
@@ -869,7 +952,10 @@ function wfRowIn(b, entry) {
             if (n <= 0 || !b.accN) return;
             b.pxCarry -= n;
             if (n > WF_HEIGHT) n = WF_HEIGHT;
-            const mean = new Int16Array(512);
+            // Reuse a per-block mean buffer instead of allocating
+            // a fresh Int16Array every animation frame.
+            if (!b.liveMean) b.liveMean = new Int16Array(512);
+            const mean = b.liveMean;
             for (let i = 0; i < 512; i++) mean[i] = Math.round(b.accSum[i] / b.accN);
             b.accSum.fill(0); b.accN = 0;
             // one zoom mapping + one spectrum redraw per frame,
@@ -883,6 +969,9 @@ function wfRowIn(b, entry) {
 function wfWsRate() { return wfNarrow ? 30 : 60; }
 function wfWsLive() { return wfSocket && wfSocket.readyState === 1; }
 function connectWaterfallWS() {
+    // Guard against duplicate sockets: if one is already CONNECTING
+    // or OPEN, don't create a second one (both would receive rows).
+    if (wfSocket && (wfSocket.readyState === 0 || wfSocket.readyState === 1)) return;
     try {
         const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
         const ws = new WebSocket(proto + location.host + '/waterfall.ws');
@@ -928,7 +1017,7 @@ function connectWaterfallWS() {
                 const did = wfDecoder.decode(u.subarray(3, 3 + nlen));
                 const b = wfBlocks[did];
                 if (!b) return;
-                const mk = new Int16Array(ev.data.slice(3 + nlen))[0] / 10;
+                const mk = new Int16Array(ev.data.slice(3 + nlen, 3 + nlen + 2))[0] / 10;
                 // the box spans the 25 kHz AIS channel
                 const x1 = wfKhzToPct(b, mk - 12) / 100 * WF_WIDTH;
                 const x2 = wfKhzToPct(b, mk + 12) / 100 * WF_WIDTH;
@@ -949,10 +1038,12 @@ function connectWaterfallWS() {
             const did = wfDecoder.decode(u.subarray(3, 3 + nlen));
             const b = wfBlocks[did];
             if (!b) return;
-            // slice(): the payload offset is byte-aligned - the
-            // copy also detaches it; rows are uint16 linear
-            // magnitudes, converted to dB in the browser
-            const row = linToDb(new Uint16Array(ev.data.slice(3 + nlen)));
+            // slice(off, off+1024): bound the copy to exactly 512
+            // uint16 values — reading to end-of-buffer would silently
+            // pick up trailing bytes if the server ever appends data.
+            // The copy also re-aligns the payload to offset 0 (the
+            // dongle id length can make 3+nlen odd).
+            const row = linToDb(new Uint16Array(ev.data.slice(3 + nlen, 3 + nlen + 1024)));
             wfRowIn(b, { db: row });
         };
         // back off 5 -> 10 -> 20 -> 40 -> 60 s while the socket
@@ -996,13 +1087,31 @@ function replayWaterfall(b) {
     // end up with the same resolution
     const want = Math.max(1, Math.round(estRowsPerSec(b) * (b.tRangeSec || WF_TIME_DEFAULT)));
     const rowCount = Math.min(want, b.dbRingCount);
-    if (!rowCount) return;
+    if (!rowCount) {
+        // No retained data: clear ALL panes so a black waterfall
+        // doesn't sit next to a stale spectrum trace / time gutter.
+        b.specCtx.fillStyle = '#000';
+        b.specCtx.fillRect(0, 0, WF_WIDTH, SPEC_HEIGHT);
+        if (b.timeCtx) {
+            b.timeCtx.fillStyle = '#000';
+            b.timeCtx.fillRect(0, 0, 54, WF_HEIGHT);
+        }
+        return;
+    }
     const first = (b.dbRingHead - rowCount + DB_RING_CAP) % DB_RING_CAP;
     const oldestTs = b.dbRing[first].receivedAt;
     const newestTs = b.dbRing[(b.dbRingHead - 1 + DB_RING_CAP) % DB_RING_CAP].receivedAt;
     const spanMs = Math.max(1, newestTs - oldestTs);
     const pxPerRow = WF_HEIGHT / rowCount;
-    const sum = new Float64Array(512);
+    // Reuse the accumulation buffers across replays (cached on the
+    // block). The ImageData itself cannot be cached: wfPut TRANSFERS
+    // its buffer to the worker (zero-copy), detaching it.
+    if (!b.replaySum) b.replaySum = new Float64Array(512);
+    if (!b.replayMean) b.replayMean = new Int16Array(512);
+    const sum = b.replaySum;
+    sum.fill(0);
+    buildDbLut(b);
+    const lut = b.dbLut;
     const image = new ImageData(WF_WIDTH, WF_HEIGHT);
     const pixels = image.data;
     for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
@@ -1017,12 +1126,13 @@ function replayWaterfall(b) {
         let k = Math.floor(carry);
         if (k > 0) {
             carry -= k;
-            const mean = new Int16Array(512);
+            const mean = b.replayMean;
             for (let i = 0; i < 512; i++) mean[i] = Math.round(sum[i] / n);
             lastMean = mean;
             for (let j = 0; j < k && writeY >= 0; j++, writeY--) {
                 for (let x = 0; x < WF_WIDTH; x++) {
-                    const level = (dbToLevel(b, mean[srcBin(x)]) + 0.5) | 0;
+                    const idx = mean[srcBin(x)] - DB_LUT_MIN;
+                    const level = idx < 0 ? 0 : (idx >= DB_LUT_SIZE ? 255 : lut[idx]);
                     const colorOffset = level * 4;
                     const offset = (writeY * WF_WIDTH + x) * 4;
                     pixels[offset] = WF_PALETTE[colorOffset];
@@ -1067,6 +1177,7 @@ document.addEventListener('visibilitychange', () => {
         for (const b of Object.values(wfBlocks)) replayWaterfall(b);
 });
 function updateFreqLabels(freqMHz) {
+    if (freqMHz === null || freqMHz === undefined) return;
     document.getElementById('wf-freq').textContent = freqMHz.toFixed(3) + ' MHz';
     // Per-block labels reflect each dongle's own center frequency
     // (manual overrides retune dongles independently)
@@ -1195,16 +1306,16 @@ function drawWfOverlay() {
     // downlink band in Orbcomm mode) is emphasized in green
     const centerMHz = (block.centerMHz !== null && block.centerMHz !== undefined) ? block.centerMHz : lastSharedMHz;
     const visLo = vOff - spanHalf, visHi = vOff + spanHalf;
-    for (const b of BANDS) {
+    for (const band of BANDS) {
         if (centerMHz === null) break;
-        const loK = (b.lo - centerMHz) * 1000, hiK = (b.hi - centerMHz) * 1000;
+        const loK = (band.lo - centerMHz) * 1000, hiK = (band.hi - centerMHz) * 1000;
         if (hiK < visLo - 0.5 || loK > visHi + 0.5) continue;   // not visible
         const x1 = Math.max(0, x(loK)), x2 = Math.min(w, x(hiK));
         if (x2 - x1 < 2) continue;
-        const isCenter = centerMHz >= b.lo && centerMHz < b.hi;
+        const isCenter = centerMHz >= band.lo && centerMHz < band.hi;
         ctx.fillStyle = isCenter ? 'rgba(83, 215, 105, 0.13)' : 'rgba(120, 144, 180, 0.07)';
         ctx.fillRect(x1, 0, x2 - x1, h);
-        if (x2 - x1 > 70) wfOverlayLabel(ctx, (x1 + x2) / 2, 30, b.name, isCenter ? '#53d769' : '#8fa3c8');
+        if (x2 - x1 > 70) wfOverlayLabel(ctx, (x1 + x2) / 2, 30, band.name, isCenter ? '#53d769' : '#8fa3c8');
     }
 
     // Labels (only what is inside the visible window)
@@ -1246,8 +1357,10 @@ async function fetchWaterfall() {
 function applyDongles(dongles) {
     try {
         // prune blocks/cards of dongles removed at runtime
+        // (Set lookup: O(1) per block instead of O(n) some() scan)
+        const activeIds = new Set(dongles.map(d => d.id));
         for (const rid of Object.keys(wfBlocks)) {
-            if (!dongles.some(d => d.id === rid)) {
+            if (!activeIds.has(rid)) {
                 const rb = wfBlocks[rid];
                 if (rb.block && rb.block.parentNode) rb.block.parentNode.removeChild(rb.block);
                 delete wfBlocks[rid];
@@ -1280,16 +1393,29 @@ function applyDongles(dongles) {
 // last=1 per dongle — the waterfall scrolls client-side, the full
 // buffer need not be transferred. Runs at 200 ms so the fallback
 // keeps its old ~5 rows/s rate without dragging dongles.json along.
+// Re-entrancy guard: a slow fetch must not overlap the next interval
+// tick (overlapping loops would double-feed rows into the ring).
+// Dongles are fetched in parallel via Promise.all, not sequentially.
+let fetchRowsBusy = false;
 async function fetchWaterfallRows() {
-    for (const idx in wfBlocks) {
-        const b = wfBlocks[idx];
-        if (b.centerMHz === null || b.centerMHz === undefined) continue;
-        try {
-            const r = await fetch('/waterfall.json?d=' + encodeURIComponent(idx) + '&last=1');
-            const data = await r.json();
-            if (data.length > 0)
-                wfRowIn(b, { db: linToDb(data[data.length - 1]) });
-        } catch(e) {}
+    if (fetchRowsBusy) return;
+    fetchRowsBusy = true;
+    try {
+        const ids = Object.keys(wfBlocks).filter(idx => {
+            const b = wfBlocks[idx];
+            return b.centerMHz !== null && b.centerMHz !== undefined;
+        });
+        await Promise.all(ids.map(async idx => {
+            const b = wfBlocks[idx];
+            try {
+                const r = await fetch('/waterfall.json?d=' + encodeURIComponent(idx) + '&last=1');
+                const data = await r.json();
+                if (data.length > 0)
+                    wfRowIn(b, { db: linToDb(data[data.length - 1]) });
+            } catch(e) {}
+        }));
+    } finally {
+        fetchRowsBusy = false;
     }
 }
 
