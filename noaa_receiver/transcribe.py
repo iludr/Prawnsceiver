@@ -230,7 +230,9 @@ class Session:
         self.ws = None
         self.created = threading.Event()          # session.created seen
         self.done = threading.Event()             # transcription.done/error
-        self.last_audio = time.time()             # last chunk passed gate
+        self.last_audio = 0.0                     # last chunk that passed the gate
+        self.status = 'connecting'                # connecting | live | error
+        self.status_detail = ''
         self._saw_delta = False
         self.thread = threading.Thread(target=self._run, daemon=True,
                                        name=f'transcribe-{did}')
@@ -272,6 +274,8 @@ class Session:
                 self._stream()
             except Exception as e:
                 if self.alive:
+                    self.status = 'error'
+                    self.status_detail = str(e)
                     state.log_console(
                         f"📝 Transcription backend error (dongle {self.did}): {e} — retrying",
                         "warn")
@@ -294,6 +298,8 @@ class Session:
         self.created.clear()
         self.done.clear()
         self._saw_delta = False
+        self.status = 'connecting'
+        self.status_detail = ''
         rt = threading.Thread(target=self._recv_loop, args=(ws,),
                               daemon=True, name=f'transcribe-recv-{self.did}')
         rt.start()
@@ -348,6 +354,7 @@ class Session:
             etype = ev.get('type')
             if etype == 'session.created':
                 self.created.set()
+                self.status = 'live'      # session with the backend established
             elif etype == 'transcription.text.delta':
                 # incremental piece of text — append to the open caption
                 text = ev.get('text') or ''
@@ -371,6 +378,8 @@ class Session:
                         state.transcript_push(self.did, text, final=True)
             elif etype == 'error':
                 err = ev.get('error') or {}
+                self.status = 'error'
+                self.status_detail = str(err.get('message') or ev)
                 state.log_console(
                     f"📝 Transcription backend error (dongle {self.did}): "
                     f"{err.get('message') or ev}", "warn")
@@ -413,7 +422,7 @@ def feed(did, pcm48k):
                     continue                       # silence/static: save API minutes
                 sess.feed(_agc(chunk, r))
                 sess.last_audio = now
-    if now - sess.last_audio > TRANSCRIBE_LINE_GAP_S:
+    if sess.last_audio and now - sess.last_audio > TRANSCRIBE_LINE_GAP_S:
         state.transcript_finalize(did)             # pause -> close the line
 
 
@@ -438,6 +447,22 @@ def _control(did, on):
             _pending.pop(did, None)
         state.transcribe_tuned.pop(did, None)
         state.log_console(f"📝 Live transcription stopped (dongle {did})")
+
+
+def session_status(did):
+    """Per-dongle backend session status for dongles.json and the
+    dashboard indicator under the dongle's waterfall. None when no
+    session runs, else {'state': 'connecting'|'live'|'error',
+    'detail': str, 'audio': bool} — audio is True while chunks are
+    passing the silence gate (the backend is actually hearing
+    something; last chunk within ~3 s)."""
+    with _sessions_lock:
+        sess = _sessions.get(did)
+    if sess is None:
+        return None
+    return {'state': sess.status, 'detail': sess.status_detail,
+            'audio': bool(sess.last_audio)
+                    and (time.time() - sess.last_audio) < 3.0}
 
 
 # Register the master-side hooks (None inside workers: they never import

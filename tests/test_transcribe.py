@@ -5,7 +5,7 @@ protocol (session.created / session.update / input_audio.append /
 transcription.text.delta / input_audio.end / transcription.done — no
 API key needed).
 
-Run: python3 -u tests/test_transcribe.py (needs numpy; uses TCP ports 1398/1399)
+Run: python3 -u tests/test_transcribe.py (needs numpy; uses TCP ports 1398/1399/1400)
 """
 import base64
 import hashlib
@@ -30,6 +30,7 @@ from noaa_receiver import transcribe
 
 PORT = 1398
 PORT2 = 1399
+PORT3 = 1400
 GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 DID = "testhost:1299"
 DELTAS = ("hello tower,", " CrabArk one")
@@ -56,8 +57,9 @@ class MockBackend:
     session.updated, emits transcription.text.delta pieces on the first
     input_audio.append and transcription.done on input_audio.end."""
 
-    def __init__(self, port=PORT):
+    def __init__(self, port=PORT, error_on_update=False):
         self.port = port
+        self.error_on_update = error_on_update
         self.received_audio = []
         self.msg_types = []           # client message types, in order
         self.update_payload = None
@@ -148,8 +150,13 @@ class MockBackend:
             self.msg_types.append(mtype)
             if mtype == 'session.update':
                 self.update_payload = msg.get('session')
-                self._send_ev(conn, {"type": "session.updated",
-                                     "session": msg.get('session')})
+                if self.error_on_update:
+                    self._send_ev(conn, {"type": "error",
+                                         "error": {"message": "bad setting",
+                                                   "code": "invalid"}})
+                else:
+                    self._send_ev(conn, {"type": "session.updated",
+                                         "session": msg.get('session')})
             elif mtype == 'input_audio.append':
                 self.received_audio.append(base64.b64decode(msg['audio']))
                 if not sent_deltas:
@@ -234,11 +241,18 @@ state.transcribe_set(DID, True)
 assert DID in state.transcribing
 wait_for(lambda: DID in transcribe._sessions, 'session registered')
 wait_for(lambda: 'session.update' in mock2.msg_types, 'session.update sent')
+# the sender waits for session.created before sending the update, so the
+# status must already read 'live' here; no audio has passed the gate yet
+st = transcribe.session_status(DID)
+assert st and st['state'] == 'live', st
+assert st['audio'] is False, st
 
 # loud audio (RMS ~7000): passes the gate, AGC leaves it unchanged
 loud = (np.sin(2 * np.pi * 440 * np.arange(24000) / 48000) * 10000).astype('<i2').tobytes()
 state.push_live_audio(entry, loud)               # 0.5 s -> 5 chunks of 100 ms
 wait_for(lambda: len(mock2.received_audio) >= 5, 'backend received audio via the tap')
+wait_for(lambda: (transcribe.session_status(DID) or {}).get('audio') is True,
+         'status reports audio flowing')
 for chunk in mock2.received_audio:
     assert len(chunk) == transcribe.CHUNK_BYTES == 3200, len(chunk)
     assert 5000 < rms(chunk) < 9000, rms(chunk)   # loud: not boosted
@@ -283,19 +297,35 @@ print("5 audio-pause finalizes the caption line: OK")
 state.transcribe_set(DID, False)
 assert DID not in state.transcribing
 wait_for(lambda: DID not in transcribe._sessions, 'session removed')
+assert transcribe.session_status(DID) is None
 wait_for(lambda: 'input_audio.end' in mock2.msg_types, 'input_audio.end flushed on stop')
 lines = [l for l in state.transcript_buffer if l['did'] == DID]
 assert len(lines) == 1, lines                     # done must not duplicate the line
 assert lines[0]['final'] is True, lines[0]
 print("6 stop -> input_audio.end -> transcription.done (no duplicate line): OK")
 
-# ------------------------------------------------- 7 configured() logic
+# ------------------------------------------------- 7 error status surfaces
+mock3 = MockBackend(PORT3, error_on_update=True)
+DID2 = "testhost:1400"
+transcribe.TRANSCRIBER_URL = f"ws://127.0.0.1:{PORT3}/realtime"
+state.transcribe_set(DID2, True)
+wait_for(lambda: (transcribe.session_status(DID2) or {}).get('state') == 'error',
+         'backend error event surfaces in the session status')
+st = transcribe.session_status(DID2)
+assert 'bad setting' in st['detail'], st
+state.transcribe_set(DID2, False)
+wait_for(lambda: DID2 not in transcribe._sessions, 'error session removed')
+assert transcribe.session_status(DID2) is None
+mock3.close()
+print("7 backend error event -> status 'error' with detail: OK")
+
+# ------------------------------------------------- 8 configured() logic
 transcribe.MISTRAL_API_KEY = ''
 transcribe.TRANSCRIBER_URL = "wss://api.mistral.ai/v1/audio/transcriptions/realtime"
 assert transcribe.configured() is False
 transcribe.TRANSCRIBER_URL = "ws://192.168.1.50:8090/realtime"
 assert transcribe.configured() is True           # self-hosted needs no key
-print("7 configured() cloud/self-hosted logic: OK")
+print("8 configured() cloud/self-hosted logic: OK")
 
 mock.close()
 mock2.close()

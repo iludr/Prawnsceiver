@@ -2519,7 +2519,25 @@ body.dashboard-page #header .info {
     }
 }
 
-/* ---- live transcription panel (📝 Voxtral) ---- */
+/* ---- live transcription (📝 Voxtral): per-dongle box under the waterfall ---- */
+.wf-transcript {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-soft);
+}
+.wf-transcript-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 4px;
+}
+.tr-status { font-size: 12px; color: var(--faint); }
+.tr-status.live { color: var(--green); }
+.tr-status.connecting { color: var(--amber); }
+.tr-status.error { color: var(--red); }
+.tr-status.ended { color: var(--faint); }
 .transcript-lines {
     max-height: 260px;
     overflow-y: auto;
@@ -2530,6 +2548,7 @@ body.dashboard-page #header .info {
     flex-direction: column;
     gap: 4px;
 }
+.wf-transcript-lines { max-height: 150px; }
 .transcript-line {
     display: flex;
     gap: 8px;
@@ -2538,14 +2557,7 @@ body.dashboard-page #header .info {
     background: var(--surface-soft);
 }
 .transcript-line .tr-time { color: var(--faint); flex-shrink: 0; }
-.transcript-line .tr-did {
-    color: var(--blue);
-    flex-shrink: 0;
-    max-width: 150px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
 .transcript-line .tr-text { color: var(--text); word-break: break-word; }
 .transcript-line.partial .tr-text { color: var(--muted); font-style: italic; }
+.tr-empty { font-size: 12px; padding: 2px 4px; }
 .recording-row { flex-wrap: wrap; }

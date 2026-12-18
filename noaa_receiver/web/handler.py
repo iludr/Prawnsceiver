@@ -126,6 +126,9 @@ def _dongle_list():
                 # live transcription (dashboard 📝 toggle)
                 "transcribing": did in state.transcribing,
                 "transcribe_since": state.transcribing.get(did),
+                # Voxtral session state for the indicator under the
+                # dongle's waterfall (connecting/live/error + audio)
+                "transcribe_status": transcribe.session_status(did),
                 "wav": os.path.basename(e["wav_path"]) if e["wav_path"] else None,
                 "correction_hz": e.get("correction", 0),
                 "correction_src": e.get("correction_src", "none"),

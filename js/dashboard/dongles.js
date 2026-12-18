@@ -412,10 +412,10 @@ function ensureDongleCard(d) {
     // Live transcription toggle (/transcribe): streams this dongle's
     // demodulated audio to the transcription backend (Voxtral realtime
     // by default) — voice modes only make sense (AM/SSB/FM); captions
-    // appear in the 📝 Live transcription panel.
+    // and the session status appear in the box under this waterfall.
     const trBtn = document.createElement('button');
     trBtn.textContent = '\uD83D\uDCDD Transcribe';
-    trBtn.title = 'Live-transcribe this dongle\'s demodulated audio (voice modes: AM/SSB/FM) — captions appear in the Live transcription panel';
+    trBtn.title = 'Live-transcribe this dongle\'s demodulated audio (voice modes: AM/SSB/FM) — captions + Voxtral session status appear below this dongle\'s waterfall';
     trBtn.className = 'btn btn-secondary btn-compact';
     trBtn.type = 'button';
     const sn_tr = d.id;
@@ -426,7 +426,7 @@ function ensureDongleCard(d) {
             .then(data => {
                 if (data.success) {
                     toast(cur ? 'Transcription stopped'
-                              : `Live transcription on dongle ${d.index}${d.primary ? ' \u2605' : ''} \u2014 captions appear in the \uD83D\uDCDD panel`);
+                              : `Live transcription on dongle ${d.index}${d.primary ? ' \u2605' : ''} \u2014 captions appear below its waterfall`);
                 } else {
                     toast('Transcribe failed: ' + (data.error || 'unknown error'), true);
                 }
@@ -1184,10 +1184,51 @@ function updateDongleCard(d) {
     } else if (c._audioRecWait && Date.now() > c._audioRecWait) {
         c._audioRecWait = 0;    // file never appeared (write failed?)
     }
-    // Transcribe button mirrors the flag (captions render in the panel)
+    // Transcribe button mirrors the flag; the dongle's transcript box
+    // under its waterfall shows the Voxtral session status + captions
     const trOn = !!d.transcribing;
     const trTxt = trOn ? '\uD83D\uDCDD On' : '\uD83D\uDCDD Transcribe';
     if (c.trBtn._last !== trTxt) { c.trBtn._last = trTxt; c.trBtn.textContent = trTxt; }
+    c.trBtn.classList.toggle('is-active', trOn);
+    const tb = wfBlocks[d.id];
+    if (tb && tb.trBox) {
+        tb.trBox.hidden = !(trOn || tb.trHasLines);
+        const st = d.transcribe_status;
+        let cls = 'tr-status', txt = '', title = '';
+        if (trOn && !st) {
+            cls += ' connecting';
+            txt = '\uD83D\uDCDD Voxtral \u25CC connecting\u2026';
+            title = 'Establishing the session with the Voxtral API';
+        } else if (trOn && st) {
+            if (st.state === 'live') {
+                cls += ' live';
+                txt = st.audio ? '\uD83D\uDCDD Voxtral \u25CF live \u2014 hearing audio'
+                               : '\uD83D\uDCDD Voxtral \u25CF live \u2014 listening (quiet)';
+                title = 'Session with the Voxtral API established'
+                    + (st.audio ? ' — audio is flowing into it'
+                                : ' — no audio above the silence gate right now');
+            } else if (st.state === 'error') {
+                cls += ' error';
+                txt = '\uD83D\uDCDD Voxtral \u26A0 ' + (st.detail || 'error');
+                title = st.detail || 'Transcription backend error — retrying';
+            } else {
+                cls += ' connecting';
+                txt = '\uD83D\uDCDD Voxtral \u25CC connecting\u2026';
+                title = 'Establishing the session with the Voxtral API';
+            }
+        } else if (tb.trHasLines) {
+            cls += ' ended';
+            txt = '\uD83D\uDCDD Voxtral \u2014 session ended';
+            title = 'Transcription stopped — captions below are the history';
+        }
+        const sig = cls + '|' + txt;
+        if (tb.trStatus._sig !== sig) {
+            tb.trStatus._sig = sig;
+            tb.trStatus.className = cls;
+            tb.trStatus.textContent = txt;
+            tb.trStatus.title = title;
+        }
+    }
     // Raw recording finished → wait for the zip, then download
     // it automatically (the server builds it a few seconds
     // after the stop; the wait also covers the retune and

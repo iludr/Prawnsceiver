@@ -318,6 +318,24 @@ function ensureWfBlock(meta) {
     mapEl.className = 'adsb-map';
     mapWrap.appendChild(mapEl);
     wfPart.appendChild(mapWrap);
+    // Live transcription (📝): captions + the Voxtral session status
+    // render directly under THIS dongle's waterfall — per dongle, not
+    // a global panel. applyTranscript (panels.js) fills the lines,
+    // updateDongleCard (dongles.js) drives visibility + the status pill.
+    const trBox = document.createElement('div');
+    trBox.className = 'wf-transcript';
+    trBox.hidden = true;
+    const trHead = document.createElement('div');
+    trHead.className = 'wf-transcript-head';
+    const trStatus = document.createElement('span');
+    trStatus.className = 'tr-status';
+    trHead.appendChild(trStatus);
+    const trLines = document.createElement('div');
+    trLines.className = 'transcript-lines wf-transcript-lines';
+    trLines.setAttribute('aria-live', 'polite');
+    trBox.appendChild(trHead);
+    trBox.appendChild(trLines);
+    wfPart.appendChild(trBox);
     // The dongle control card is created into this holder — waterfall
     // and controls form ONE container, collapsed together
     const cardHolder = document.createElement('div');
@@ -334,6 +352,7 @@ function ensureWfBlock(meta) {
         wfBufCtx: wfBuf.getContext('2d'), timeBufCtx: timeBuf.getContext('2d'),
         block, collapseBtn, cardBtn, cardHolder, freqLabels,
         wfPart, rowEl: row, labelsEl: labels, mapWrap, mapEl,
+        trBox, trStatus, trLines, trHasLines: false,
         mapOn: false,
         serial: meta.id, centerMHz: null,
         zoom: 1, zoomOffKHz: 0, recHl: hl, zoomBadge, satLine, satLineLbl,

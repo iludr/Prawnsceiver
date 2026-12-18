@@ -368,32 +368,48 @@ connectWaterfallWS();
 // EVERY periodic fetch — the intervals below only run as the
 // HTTP fallback (same data, same cadences as the pushes)
 // ---------- live transcription (📝 Voxtral) ----------
+// Captions render inside each dongle's OWN transcript box under its
+// waterfall (wfBlocks[id].trLines, created by ensureWfBlock) — there is
+// no global panel any more. Visibility + the Voxtral status pill are
+// driven by updateDongleCard (dongles topic); this only fills lines.
 function applyTranscript(lines) {
-    const box = document.getElementById('transcript-lines');
-    if (!box) return;
-    const empty = document.getElementById('transcript-empty');
-    if (empty) empty.hidden = lines.length > 0;
-    // sig covers every line's text + final flag: partial caption lines
-    // are mutated in place by the backend deltas and finalized on pauses
-    const sig = lines.map(l => (l.time || '') + (l.final ? 'F' : 'P') + (l.text || '')).join('|');
-    if (box._sig === sig) return;                 // ring unchanged
-    box._sig = sig;
-    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-    box.querySelectorAll('.transcript-line').forEach(n => n.remove());
-    for (const l of lines.slice(-80)) {
-        const div = document.createElement('div');
-        div.className = 'transcript-line' + (l.final ? '' : ' partial');
-        const t = document.createElement('span');
-        t.className = 'tr-time'; t.textContent = l.time || '';
-        const d = document.createElement('span');
-        d.className = 'tr-did'; d.textContent = l.did || '';
-        d.title = l.did || '';
-        const x = document.createElement('span');
-        x.className = 'tr-text'; x.textContent = l.text || '';
-        div.appendChild(t); div.appendChild(d); div.appendChild(x);
-        box.appendChild(div);
+    const byDid = {};
+    for (const l of (lines || [])) {
+        (byDid[l.did] = byDid[l.did] || []).push(l);
     }
-    if (atBottom) box.scrollTop = box.scrollHeight;
+    for (const id of Object.keys(wfBlocks)) {
+        const b = wfBlocks[id];
+        if (!b.trLines) continue;
+        const mine = byDid[id] || [];
+        b.trHasLines = mine.length > 0;
+        // sig covers every line's text + final flag: partial caption
+        // lines are mutated in place by the backend deltas and
+        // finalized on pauses
+        const sig = mine.map(l => (l.time || '') + (l.final ? 'F' : 'P') + (l.text || '')).join('|');
+        if (b.trLines._sig === sig) continue;      // this dongle unchanged
+        b.trLines._sig = sig;
+        if (mine.length && b.trBox) b.trBox.hidden = false;
+        const atBottom = b.trLines.scrollHeight - b.trLines.scrollTop - b.trLines.clientHeight < 40;
+        b.trLines.querySelectorAll('.transcript-line, .tr-empty').forEach(n => n.remove());
+        if (!mine.length) {
+            const e = document.createElement('div');
+            e.className = 'empty-state tr-empty';
+            e.textContent = 'Listening — captions appear here when speech is heard.';
+            b.trLines.appendChild(e);
+            continue;
+        }
+        for (const l of mine.slice(-40)) {
+            const div = document.createElement('div');
+            div.className = 'transcript-line' + (l.final ? '' : ' partial');
+            const t = document.createElement('span');
+            t.className = 'tr-time'; t.textContent = l.time || '';
+            const x = document.createElement('span');
+            x.className = 'tr-text'; x.textContent = l.text || '';
+            div.appendChild(t); div.appendChild(x);
+            b.trLines.appendChild(div);
+        }
+        if (atBottom) b.trLines.scrollTop = b.trLines.scrollHeight;
+    }
 }
 async function fetchTranscript() {
     try { applyTranscript(await (await fetch('/transcript.json')).json()); } catch (e) {}
