@@ -10,3 +10,8 @@ server.log
 # OS noise
 .DS_Store
 Thumbs.db
+
+# Runtime artifacts (station-generated, never commit)
+station.db
+server_noaa.out
+*.decode.json
