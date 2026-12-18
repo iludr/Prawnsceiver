@@ -160,15 +160,17 @@
                 <select id="add-dongle-mode" class="band-select" aria-label="Dongle connection type">
                     <option value="tcp">📡 TCP (rtl_tcp)</option>
                     <option value="usb">🔌 USB (local)</option>
+                    <option value="prawntenna">🛰 prawntenna host</option>
                 </select>
-                <input id="add-dongle-host" type="text" placeholder="192.168.3.65" class="num-input" style="width:110px;" title="rtl_tcp server IP / hostname">
+                <input id="add-dongle-host" type="text" placeholder="192.168.3.65" class="num-input" style="width:110px;" title="rtl_tcp server IP / hostname — in prawntenna mode: the prawntenna host IP (manager API on :8080)">
                 <input id="add-dongle-port" type="number" placeholder="1234" min="1" max="65535" class="num-input" style="width:64px;" title="rtl_tcp port">
                 <select id="add-dongle-usb" class="band-select" style="display:none;max-width:230px;" title="USB dongles on the receiver host (rtl_sdr device index)">
                     <option value="">…</option>
                 </select>
-                <button id="add-dongle-refresh" class="btn-solid" style="display:none;" title="Re-check the USB dongles">🔄</button>
+                <button id="add-dongle-refresh" class="btn-solid" style="display:none;" title="Re-check the USB dongles / list the prawntenna host's dongles">🔄</button>
                 <button id="add-dongle-btn" class="btn-solid">➕ Add</button>
             </div>
+            <div id="add-dongle-prawntenna-list" style="display:none;margin-top:6px;max-height:180px;overflow-y:auto;font-size:0.8em;text-align:left;"></div>
         </div>
         <div id="freq-display" style="text-align:right;font-size:1em;">
             <select id="band-jump" class="band-select" aria-label="Jump to a band / typical use case"></select>
@@ -198,7 +200,7 @@
     <div id="waterfall-section">
         <div style="display:flex;justify-content:space-between;align-items:center;">
             <h2 style="margin-bottom:0;">Live Waterfall — <span id="wf-freq">137.620 MHz</span> ± <span id="wf-spankhz">1200</span> kHz</h2>
-            <button id="wf-overlay-btn" class="btn-outline">📐 Features</button>
+            <button id="wf-overlay-btn" class="btn-outline" title="Show band allocations and signal markers on the waterfall">🧭 Bands</button>
         </div>
         <div id="wf-list"></div>
         <audio id="live-audio" preload="none" style="display:none;"></audio>

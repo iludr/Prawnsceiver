@@ -95,7 +95,7 @@
             { lo: 87.5,    hi: 108,     name: 'FM broadcast radio', desc: 'public FM radio, RDS, always busy' },
             { lo: 108,     hi: 117.975, name: 'Aviation navigation', desc: 'VOR/ILS beacons, Morse IDs' },
             { lo: 117.975, hi: 137,     name: 'Airband (aviation voice AM)', desc: 'towers & aircraft' },
-            { lo: 137,     hi: 138,     name: 'Weather satellites (LRPT)', desc: 'Meteor-M imagery — this station\'s home band' },
+            { lo: 137,     hi: 138,     name: 'Satellite downlinks: Orbcomm IoT + weather sats (LRPT)', desc: 'Orbcomm IoT across the whole 137–138 MHz; Meteor/NOAA LRPT imagery — this station\'s home band' },
             { lo: 138,     hi: 144,     name: 'Space research / satellite downlinks', desc: 'telemetry & data' },
             { lo: 144,     hi: 146,     name: '2 m amateur band', desc: 'APRS DL at 144.8, FM calling 145.5' },
             { lo: 146,     hi: 149.9,   name: 'Commercial PMR', desc: 'taxi, utilities, mostly digital now' },
@@ -909,12 +909,53 @@
         }
 
         function dongleModeChanged() {
-            const usb = document.getElementById('add-dongle-mode').value === 'usb';
+            const mode = document.getElementById('add-dongle-mode').value;
+            const usb = mode === 'usb';
+            const pna = mode === 'prawntenna';
             document.getElementById('add-dongle-host').style.display = usb ? 'none' : '';
-            document.getElementById('add-dongle-port').style.display = usb ? 'none' : '';
+            document.getElementById('add-dongle-port').style.display = usb || pna ? 'none' : '';
             document.getElementById('add-dongle-usb').style.display = usb ? '' : 'none';
-            document.getElementById('add-dongle-refresh').style.display = usb ? '' : 'none';
+            document.getElementById('add-dongle-refresh').style.display = (usb || pna) ? '' : 'none';
+            document.getElementById('add-dongle-prawntenna-list').style.display = pna ? '' : 'none';
             if (usb && document.getElementById('add-dongle-usb').options.length <= 1) fetchUsbDongles(false);
+            if (pna) fetchPrawntennaDongles();
+        }
+
+        async function fetchPrawntennaDongles() {
+            const host = document.getElementById('add-dongle-host').value.trim();
+            const box = document.getElementById('add-dongle-prawntenna-list');
+            if (!host) { box.innerHTML = ''; return; }
+            box.innerHTML = '<div style="color:#888;">querying prawntenna manager on ' + host + ':8080 …</div>';
+            try {
+                const res = await fetch('/prawntenna_dongles?host=' + encodeURIComponent(host));
+                const data = await res.json();
+                if (!data.success) { box.innerHTML = '<div style="color:#e74c3c;">error: ' + (data.error || '?') + '</div>'; return; }
+                const dongles = data.dongles || [];
+                if (!dongles.length) { box.innerHTML = '<div style="color:#888;">no manager answer on ' + host + ':8080 (or no dongles)</div>'; return; }
+                box.innerHTML = '';
+                for (const d of dongles) {
+                    if (!d.published) continue;      // only published = rtl_tcp serving
+                    const row = document.createElement('label');
+                    row.style.cssText = 'display:flex;gap:6px;align-items:center;padding:2px 0;cursor:pointer;';
+                    const cb = document.createElement('input');
+                    cb.type = 'checkbox';
+                    cb.value = d.port;
+                    cb.disabled = !!d.added;
+                    cb.checked = !!d.added;
+                    const info = document.createElement('span');
+                    const ant = d.antenna_form
+                        ? ' · 🎯 ' + d.antenna_form + (d.antenna_tuned_mhz != null ? ' ' + d.antenna_tuned_mhz + ' MHz' : '')
+                        : '';
+                    info.textContent = (d.name || '?') + ' (SN ' + (d.serial || d.id || '?') + ', port ' + d.port + ')' + ant
+                        + (d.added ? ' — already added' : '');
+                    row.appendChild(cb);
+                    row.appendChild(info);
+                    box.appendChild(row);
+                }
+                if (!box.children.length) box.innerHTML = '<div style="color:#888;">no published dongles on ' + host + '</div>';
+            } catch (e) {
+                box.innerHTML = '<div style="color:#e74c3c;">receiver unreachable</div>';
+            }
         }
 
         async function fetchUsbDongles(force) {
@@ -945,6 +986,24 @@
 
         async function addDongle() {
             const mode = document.getElementById('add-dongle-mode').value;
+            if (mode === 'prawntenna') {
+                const host = document.getElementById('add-dongle-host').value.trim();
+                const picked = [...document.querySelectorAll('#add-dongle-prawntenna-list input[type=checkbox]:checked:not(:disabled)')]
+                    .map(cb => cb.value);
+                if (!host) { toast('Enter the prawntenna host IP first', true); return; }
+                if (!picked.length) { toast('Tick at least one dongle in the list (🔄 re-queries the host)', true); return; }
+                let added = 0, known = 0;
+                for (const port of picked) {
+                    try {
+                        const res = await fetch('/add_dongle?host=' + encodeURIComponent(host) + '&port=' + encodeURIComponent(port));
+                        const data = await res.json();
+                        if (data.success) { if (data.created) added++; else known++; }
+                    } catch (e) { /* reported in the summary below */ }
+                }
+                toast(added + ' dongle(s) added' + (known ? ', ' + known + ' already registered' : '') + ' from ' + host);
+                fetchPrawntennaDongles();
+                return;
+            }
             let q;
             if (mode === 'usb') {
                 const idx = document.getElementById('add-dongle-usb').value;
@@ -1455,7 +1514,7 @@
             for (const idx in wfBlocks) {
                 wfBlocks[idx].overlay.style.display = wfOverlayOn ? 'block' : 'none';
             }
-            document.getElementById('wf-overlay-btn').textContent = wfOverlayOn ? '📐 Features ✓' : '📐 Features';
+            document.getElementById('wf-overlay-btn').textContent = wfOverlayOn ? '🧭 Bands ✓' : '🧭 Bands';
             if (wfOverlayOn) drawWfOverlay();
         }
 
@@ -1554,6 +1613,24 @@
                 ctx.fillText((k > 0 ? '+' : '') + (Math.round(k * 10) / 10), x(k), h - 4);
             }
 
+            // Band allocation areas (BANDS) intersecting the visible
+            // window — light shading with a name label; the band holding
+            // the current center (e.g. the whole 137–138 MHz Orbcomm
+            // downlink band in Orbcomm mode) is emphasized in green
+            const centerMHz = (block.centerMHz !== null && block.centerMHz !== undefined) ? block.centerMHz : lastSharedMHz;
+            const visLo = vOff - spanHalf, visHi = vOff + spanHalf;
+            for (const b of BANDS) {
+                if (centerMHz === null) break;
+                const loK = (b.lo - centerMHz) * 1000, hiK = (b.hi - centerMHz) * 1000;
+                if (hiK < visLo - 0.5 || loK > visHi + 0.5) continue;   // not visible
+                const x1 = Math.max(0, x(loK)), x2 = Math.min(w, x(hiK));
+                if (x2 - x1 < 2) continue;
+                const isCenter = centerMHz >= b.lo && centerMHz < b.hi;
+                ctx.fillStyle = isCenter ? 'rgba(83, 215, 105, 0.13)' : 'rgba(120, 144, 180, 0.07)';
+                ctx.fillRect(x1, 0, x2 - x1, h);
+                if (x2 - x1 > 70) wfOverlayLabel(ctx, (x1 + x2) / 2, 30, b.name, isCenter ? '#53d769' : '#8fa3c8');
+            }
+
             // Labels (only what is inside the visible window)
             if (inView(0)) wfOverlayLabel(ctx, x(0), 44, sigName, '#53d769');
             if (bwKhz < 120) {
@@ -1605,14 +1682,15 @@
                     applyAdsbMapView(b, d);
                     // Frequency axis center for hover/click: the dongle's
                     // manual override if set, else the shared tune frequency
-                    // The AIS dongle is parked on 162.000 MHz (both ship
-                    // channels at +/-25 kHz), the Orbcomm dongle on
-                    // 137.5 MHz (one 2.4 MHz capture spans the whole
-                    // 137.0-138.0 MHz downlink band), the APRS dongle on
-                    // 144.8 MHz (145.825 with the ISS checkbox set) —
-                    // none follow the shared satellite tune
-                    b.centerMHz = d.ais ? 162.0 : (d.orbcomm ? 137.5 : (d.aprs ? (d.aprs_lasar ? 436.925 : (d.aprs_iss ? 145.825 : 144.8)) : (d.pocsag ? 466.0 : (d.adsb ? 1090.0 : (d.acars ? 136.90 : (d.ism ? 433.92 : ((d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined)
-                        ? d.manual_frequency_mhz : (satModeFreqs[d.sat_mode || 'meteor'] || lastSharedMHz))))))));
+                    // The waterfall centers on the dongle's ACTUAL tuned
+                    // frequency (dongles.json tuned_mhz, set by the capture
+                    // thread on every connect/retune); fall back to the
+                    // manual override, DAB block, or the shared satellite
+                    // tune only before the first connect
+                    b.centerMHz = d.tuned_mhz
+                        || (d.dab && d.dab_freq_mhz ? d.dab_freq_mhz : null)
+                        || ((d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined)
+                        ? d.manual_frequency_mhz : (satModeFreqs[d.sat_mode || 'meteor'] || lastSharedMHz));
                     updateDongleCard(d);
                 }
                 // the overlay follows per-dongle geometry (recorded
@@ -1649,6 +1727,10 @@
         // Satellite downlink marker target: the ACTIVE pass's frequency, or
         // the next upcoming one when idle (from status.json)
         let satTrackInfo = null;
+        // All SatNOGS downlink frequencies of the current satellite, ascending
+        // [{mhz, desc, alive}] — drawn as extra markers on the waterfalls
+        // when they fall inside the currently visible frequency window
+        let satTxFreqs = [];
         // Auto demod width for a dongle WITHOUT a manual override:
         // 120 kHz on broadcast FM tunes, else the 22 kHz satellite default
         function autoDemodKhz(centerMHz) {
@@ -1661,12 +1743,11 @@
         function curDongleMHz(serial) {
             const c = dongleCards[serial];
             if (!c || !c.lastD) return null;
-            if (c.lastD.ism) return 433.92;   // ISM dongle is parked on 433.92 MHz
-            if (c.lastD.acars) return 136.90;   // ACARS dongle is parked on 136.90 MHz
-            if (c.lastD.dab) return c.lastD.dab_freq_mhz || 178.352;   // DAB+ dongle is parked on its block's RF frequency
-            if (c.lastD.ais) return 162.0;   // AIS dongle never follows the shared tune
-            if (c.lastD.orbcomm) return 137.5;   // Orbcomm dongle is parked on the band center
-            if (c.lastD.aprs) return c.lastD.aprs_lasar ? 436.925 : (c.lastD.aprs_iss ? 145.825 : 144.8);     // APRS dongle is parked on the APRS channel (LASAR/ISS checkboxes: 436.925/145.825)
+            // actual tuned frequency first (set by the capture thread);
+            // DAB+ falls back to its block's RF frequency, then the manual
+            // override, then the shared satellite tune
+            if (c.lastD.tuned_mhz) return c.lastD.tuned_mhz;
+            if (c.lastD.dab) return c.lastD.dab_freq_mhz || 178.352;
             if (c.lastD.manual_frequency_mhz !== null && c.lastD.manual_frequency_mhz !== undefined)
                 return c.lastD.manual_frequency_mhz;
             // satellite tracker: its own sat mode's track (Meteor/ISS),
@@ -2239,7 +2320,7 @@
                 ['pocsag',  '📟 POCSAG — paging'],
                 ['ism',     '🌡 ISM — 433 MHz sensors'],
                 ['adsb',    '✈️ ADS-B — aircraft'],
-                ['acars',   '🛩 ACARS — 136.90 MHz messages'],
+                ['acars',   '🛩 ACARS — aircraft messages'],
                 ['dab',     '📻 DAB+ — broadcast radio'],
             ];
             for (const [rv, rt] of ROLE_OPTS) {
@@ -2257,13 +2338,13 @@
                 sat_meteor: '🛰 Meteor tracking — this dongle follows the Meteor-M LRPT passes (137.9 MHz)',
                 sat_iss: '🛰 ISS tracking — this dongle follows the ISS passes (437.55 MHz)',
                 manual: '📻 Manual mode — tune this dongle freely (frequency + bandwidth)',
-                ais: '🚢 Switching this dongle to AIS — ship traffic on 161.975/162.025 MHz',
-                orbcomm: '🛰 Switching this dongle to Orbcomm — satellite IoT downlink on 137.0-138.0 MHz',
-                aprs: '📡 Switching this dongle to APRS — ham packet radio on 144.800 MHz',
+                ais: '🚢 Switching this dongle to AIS — ship traffic decoded live',
+                orbcomm: '🛰 Switching this dongle to Orbcomm — satellite IoT downlink decoded live',
+                aprs: '📡 Switching this dongle to APRS — ham packet radio decoded live',
                 pocsag: '📟 Switching this dongle to POCSAG — paging channels decoded live',
-                ism: '🌡 Switching this dongle to ISM — 433 MHz sensor telemetry decoded live',
-                adsb: '✈️ Switching this dongle to ADS-B — aircraft on 1090 MHz decoded live',
-                acars: '🛩 Switching this dongle to ACARS — aircraft messages on 136.900 MHz decoded live',
+                ism: '🌡 Switching this dongle to ISM — sensor telemetry decoded live',
+                adsb: '✈️ Switching this dongle to ADS-B — aircraft decoded live',
+                acars: '🛩 Switching this dongle to ACARS — aircraft messages decoded live',
                 dab: '📻 Switching this dongle to DAB+ — broadcast radio decoded live',
             };
             roleSel.addEventListener('change', () => {
@@ -2705,6 +2786,39 @@
                 } else if (wfB.satLine) {
                     wfB.satLine.style.display = 'none';
                 }
+                // Extra markers: every other SatNOGS downlink frequency of the
+                // current satellite that falls inside this visible window —
+                // thin purple dashes with an MHz label at the bottom (the
+                // tracked pass frequency itself is already the blue line)
+                if (wfB.satLine) {
+                    const wrapEl = wfB.satLine.parentNode;
+                    if (!wfB.satExtra) wfB.satExtra = [];
+                    const spanHalf2 = wfSpanKhz(wfB) / 2, vOff2 = wfB.zoomOffKHz || 0;
+                    let n = 0;
+                    if (eff !== null) {
+                        for (const f of satTxFreqs) {
+                            if (satTrackInfo && Math.abs(f.mhz - satTrackInfo.freqMHz) * 1000 < 1) continue;
+                            const offKhz = (f.mhz - eff) * 1000;
+                            if (Math.abs(offKhz - vOff2) > spanHalf2 + 0.5) continue;
+                            let m = wfB.satExtra[n];
+                            if (!m) {
+                                const line = document.createElement('div');
+                                line.style.cssText = 'display:none;position:absolute;top:0;bottom:0;width:0;border-left:1px dashed rgba(178,132,255,0.8);pointer-events:none;z-index:4;';
+                                const lbl = document.createElement('div');
+                                lbl.style.cssText = 'position:absolute;bottom:2px;left:0;transform:translateX(-50%);background:rgba(178,132,255,0.85);color:#1a1a2e;font-size:0.7em;padding:0 4px;border-radius:3px;white-space:nowrap;';
+                                line.appendChild(lbl);
+                                wrapEl.appendChild(line);
+                                m = wfB.satExtra[n] = { line, lbl };
+                            }
+                            m.line.style.display = 'block';
+                            m.line.style.left = wfKhzToPct(wfB, offKhz) + '%';
+                            m.lbl.textContent = f.mhz.toFixed(4) + ' MHz';
+                            m.line.title = (f.desc || 'SatNOGS downlink') + (f.alive ? '' : ' (inactive)') + ' · ' + f.mhz.toFixed(4) + ' MHz';
+                            n++;
+                        }
+                    }
+                    for (let i = n; i < wfB.satExtra.length; i++) wfB.satExtra[i].line.style.display = 'none';
+                }
             }
             // Tuning infobox: this dongle's correction (value + source) and
             // the settings shared by all dongles — the manual override
@@ -2736,8 +2850,14 @@
             try {
                 const res = await fetch('/satnogs.json?catnr=' + encodeURIComponent(catnr));
                 const data = await res.json();
-                if (!data.info) { el.innerHTML = ''; return; }
+                if (!data.info) { el.innerHTML = ''; satTxFreqs = []; return; }
                 const s = data.info;
+                // Downlink frequencies of this satellite, ascending — feeds
+                // the card list below and the extra waterfall markers
+                satTxFreqs = (s.transmitters || [])
+                    .filter(t => t.downlink_hz)
+                    .map(t => ({ mhz: t.downlink_hz / 1e6, desc: t.description || '', alive: !!t.alive }))
+                    .sort((a, b) => a.mhz - b.mhz);
                 // Compact contact card: photo, name, key facts, and the
                 // transmitter list in a short scrollable area
                 let html = '<div class="sat-card">';
@@ -2753,8 +2873,12 @@
                 if (s.status) subs.push(escHtml(s.status));
                 html += '<div class="sat-sub">' + subs.join(' · ') + '</div></div></div>';
                 if (s.transmitters && s.transmitters.length) {
+                    // lowest downlink first; entries without a frequency last
+                    const txs = [...s.transmitters].sort((a, b) =>
+                        (a.downlink_hz || Infinity) - (b.downlink_hz || Infinity)
+                        || String(a.description || '').localeCompare(String(b.description || '')));
                     html += '<div class="sat-tx">';
-                    for (const t of s.transmitters) {
+                    for (const t of txs) {
                         const dot = t.alive ? 'green' : 'red';
                         const dl = t.downlink_hz ? (t.downlink_hz / 1e6).toFixed(4) + ' MHz' : '';
                         html += '<div class="sat-tx-row"><span class="indicator ' + dot + '"></span>'
@@ -2880,6 +3004,7 @@
                     fetchSatnogsInfo(activeCatnr, data.current_pass.sat_name);
                 } else if (!activeCatnr) {
                     satnogsCatnr = null;
+                    satTxFreqs = [];
                 }
             } catch(e) {
                 console.error('Status apply failed:', e);
@@ -3809,7 +3934,13 @@
         (function wireStaticControls() {
             document.querySelector('#header img').addEventListener('click', toggleLogoLightbox);
             document.getElementById('add-dongle-mode').addEventListener('change', dongleModeChanged);
-            document.getElementById('add-dongle-refresh').addEventListener('click', function () { fetchUsbDongles(true); });
+            document.getElementById('add-dongle-refresh').addEventListener('click', function () {
+                if (document.getElementById('add-dongle-mode').value === 'prawntenna') fetchPrawntennaDongles();
+                else fetchUsbDongles(true);
+            });
+            document.getElementById('add-dongle-host').addEventListener('change', function () {
+                if (document.getElementById('add-dongle-mode').value === 'prawntenna') fetchPrawntennaDongles();
+            });
             document.getElementById('add-dongle-btn').addEventListener('click', addDongle);
             document.getElementById('wf-overlay-btn').addEventListener('click', toggleWfOverlay);
             document.getElementById('status-panel-toggle').addEventListener('click', function () { togglePanel('status-panel'); });

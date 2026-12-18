@@ -325,6 +325,87 @@ def _manager_dongle_name(host, port, api_port=None):
     return None
 
 
+def _manager_dongle_antenna(host, port, api_port=None):
+    """Ask the prawntenna manager for the antenna hardware attached to the
+    dongle serving host:port. Antenna FORM and TUNED FREQUENCY are polled
+    as two SEPARATE endpoints, so each can be deployed/updated on the
+    prawntenna side independently:
+
+        GET /antenna_form?d=<manager dongle id>   -> {"success": true,
+                                                       "antenna_form": "v-dipole"}
+        GET /antenna_tuned?d=<manager dongle id>  -> {"success": true,
+                                                       "tuned_mhz": 127.0}
+
+    Returns (antenna_form, tuned_mhz); each element is None when the
+    endpoint is missing (older prawntenna without the feature), the value
+    is unset, or there is no manager. Best effort, never raises — the
+    dashboard simply shows no antenna info until prawntenna serves it."""
+    api_port = api_port or MANAGER_API_PORT
+    try:
+        with urllib.request.urlopen(f"http://{host}:{api_port}/dongles.json",
+                                    timeout=5) as r:
+            dongles = (json.loads(r.read().decode()) or {}).get("dongles") or []
+    except Exception:
+        return None, None
+    did = None
+    for dg in dongles:
+        if dg.get("port") == port:
+            did = dg.get("id")
+            break
+    if did is None:
+        return None, None
+
+    def _get(path, key):
+        try:
+            with urllib.request.urlopen(
+                    f"http://{host}:{api_port}{path}?d={did}", timeout=5) as r:
+                res = json.loads(r.read().decode()) or {}
+            if res.get("success"):
+                return res.get(key)
+        except Exception:
+            pass        # endpoint absent on older prawntenna — fine
+        return None
+
+    return _get("/antenna_form", "antenna_form"), _get("/antenna_tuned", "tuned_mhz")
+
+
+def manager_dongle_list(host, api_port=None):
+    """List every dongle a prawntenna manager host currently has, for the
+    dashboard's "add via prawntenna host" picker: GET /dongles.json on the
+    manager, then per published dongle the two antenna endpoints (form +
+    tuned frequency, polled separately — see _manager_dongle_antenna).
+
+    Returns a list of dicts: {id, port, name, serial, published,
+    antenna_form, antenna_tuned_mhz, added} ('added' = prawnceiver already
+    has this host:port registered). Empty list when there is no manager or
+    it is unreachable — never raises."""
+    api_port = api_port or MANAGER_API_PORT
+    try:
+        with urllib.request.urlopen(f"http://{host}:{api_port}/dongles.json",
+                                    timeout=5) as r:
+            dongles = (json.loads(r.read().decode()) or {}).get("dongles") or []
+    except Exception:
+        return []
+    out = []
+    for dg in dongles:
+        port = dg.get("port") or dg.get("remembered_port")
+        entry = {
+            "id": dg.get("id"),
+            "port": port,
+            "name": dg.get("name"),
+            "serial": dg.get("serial"),
+            "published": bool(dg.get("published")),
+            "antenna_form": None,
+            "antenna_tuned_mhz": None,
+            "added": f"{host}:{port}" in state.sdrs if port else False,
+        }
+        if dg.get("published") and dg.get("id"):
+            form, tuned = _manager_dongle_antenna(host, port, api_port)
+            entry["antenna_form"], entry["antenna_tuned_mhz"] = form, tuned
+        out.append(entry)
+    return out
+
+
 class _IQReader:
     """Block reader for the rtl_tcp IQ stream.
 
@@ -562,7 +643,7 @@ def _persist_dongles():
 
 
 def _new_entry(did, host, port, primary, usb_idx=None, usb_name=None,
-               usb_serial=None):
+               usb_serial=None, antenna_form=None, antenna_tuned_mhz=None):
     """Fresh state.sdrs entry for one dongle address (shared by load and
     add_dongle). The primary dongle aliases the legacy waterfall globals so
     the rest of the system (status, live audio, recording) keeps working."""
@@ -586,6 +667,10 @@ def _new_entry(did, host, port, primary, usb_idx=None, usb_name=None,
         'sat_mode': 'meteor', 'direct_sample': False, 'bias_tee': False,
         'usb_idx': usb_idx, 'proc': None,
         'usb_name': usb_name, 'usb_serial': usb_serial,
+        # antenna hardware attached to this dongle, as reported by the
+        # prawntenna manager (see _manager_dongle_antenna) — None until the
+        # manager serves the /antenna_form + /antenna_tuned endpoints
+        'antenna_form': antenna_form, 'antenna_tuned_mhz': antenna_tuned_mhz,
         # dBFS spectrum rows for the WebSocket feed: int16 dB*10 per
         # bin, appended with the display row; wf_db_seq counts them
         'wf_db': deque(maxlen=512), 'wf_db_seq': 0,
@@ -593,6 +678,10 @@ def _new_entry(did, host, port, primary, usb_idx=None, usb_name=None,
         # thread (see _wf_enqueue / _wf_thread)
         'wfq': deque(), 'wfq_lock': threading.Lock(),
         'paused': False,
+        # actual channel frequency the capture thread last tuned the
+        # dongle to (Hz, without the +SDR_OFFSET_HZ LO offset) — set on
+        # every connect/retune; None until the first connect
+        'tuned_hz': None,
         'lock': lock,        'signal': 0.0, 'last_mag': None, 'connected': False,
         'sock': None, 'last_data': 0.0,
         # Live audio ring for this dongle's demodulated audio
@@ -612,6 +701,7 @@ def add_dongle(host, port):
     """
     host = (host or '').strip().rstrip(':')
     usb_idx = usb_name = usb_serial = None
+    antenna_form = antenna_tuned_mhz = None
     if host.lower() == 'usb':
         # Local USB dongle: "port" is the rtl_sdr device index. The id
         # stays "usb:<index>" so calibration and pinning survive
@@ -646,6 +736,9 @@ def add_dongle(host, port):
         ident = _manager_dongle_name(host, port)
         if ident:
             usb_name, usb_serial = ident
+        # Antenna hardware attached to this dongle (separate endpoints on
+        # the prawntenna manager — both None until prawntenna serves them)
+        antenna_form, antenna_tuned_mhz = _manager_dongle_antenna(host, port)
     if did in state.sdrs:
         return did, False
     with state.status_lock:
@@ -659,7 +752,8 @@ def add_dongle(host, port):
                 state.log_console(f"Configured primary dongle {PRIMARY_DONGLE} not added — using {did}", "warn")
         primary = (did == state.primary_dongle)
         state.sdrs[did] = _new_entry(did, host, port, primary, usb_idx,
-                                    usb_name, usb_serial)
+                                    usb_name, usb_serial, antenna_form,
+                                    antenna_tuned_mhz)
     if state.sdrs[did]['ais']:
         state.log_console(f"Dongle {did} dedicated to AIS (ship traffic) — excluded from satellite tracking")
     _name = f" ({usb_name}, SN {usb_serial})" if usb_idx is not None and usb_name else ""
@@ -1512,6 +1606,12 @@ def _worker_reader(did, conn):
                                       'manual_zip'):
                                 if k in msg:
                                     entry[k] = msg[k]
+                            # tuned_hz: only the process that owns the rtl_tcp
+                            # socket knows it (role threads run in the worker;
+                            # readsb instances in the master) — never let a
+                            # worker's None clobber the master's value
+                            if msg.get('tuned_hz'):
+                                entry['tuned_hz'] = msg['tuned_hz']
                             if entry.get('paused'):
                                 entry['connected'] = False
                         if 'manual_recording' in msg:
@@ -2210,6 +2310,7 @@ def sdr_capture_thread(did):
                 # breaks the read loop and respawns it at the new
                 # frequency (Doppler stays software-rotated either way)
                 proc = _spawn_rtl_sdr(entry, tuned_freq + SDR_OFFSET_HZ + correction, gain_db)
+                entry['tuned_hz'] = tuned_freq
                 if proc is None:
                     raise RuntimeError('rtl_sdr not available on this host')
                 entry['proc'] = proc
@@ -2244,6 +2345,7 @@ def sdr_capture_thread(did):
                 # after a role switch (dashboard AIS button) the AIS
                 # thread left it on the 162 MHz AIS band
                 _rtl_tcp_set(sock, RTL_TCP_SET_FREQ, tuned_freq + SDR_OFFSET_HZ + correction)
+                entry['tuned_hz'] = tuned_freq
                 entry['sock'] = sock
                 entry['connected'] = True
                 # Remote dongles carry no USB identity of their own — ask
@@ -2252,6 +2354,17 @@ def sdr_capture_thread(did):
                     ident = _manager_dongle_name(entry['host'], entry['port'])
                     if ident:
                         entry['usb_name'], entry['usb_serial'] = ident
+                # Same for the antenna hardware — polled at connect too, in
+                # case the manager only came up after registration
+                if entry.get('usb_idx') is None \
+                        and not entry.get('antenna_form') \
+                        and entry.get('antenna_tuned_mhz') is None:
+                    form, tuned = _manager_dongle_antenna(entry['host'],
+                                                          entry['port'])
+                    if form is not None:
+                        entry['antenna_form'] = form
+                    if tuned is not None:
+                        entry['antenna_tuned_mhz'] = tuned
                 # Tuner label: the rtl_tcp handshake reports the R820T id
                 # even for the Blog V4L (its R828S masquerades as R820T on
                 # I2C), so the V4/V4L models are recognized by USB product
@@ -2400,6 +2513,7 @@ def sdr_capture_thread(did):
                             break
                         new_corr = tuning_correction(freq_now, did)
                         _rtl_tcp_set(sock, RTL_TCP_SET_FREQ, freq_now + SDR_OFFSET_HZ + new_corr)
+                        entry['tuned_hz'] = freq_now
                         entry['correction'], entry['correction_src'] = correction_info(freq_now, did)
                         if primary:
                             state.log_console(f"Retuning (live): {tuned_freq} Hz -> {freq_now} Hz ({sat_now})")

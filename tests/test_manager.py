@@ -59,6 +59,10 @@ class FakeManager:
         self.publish_fails = False
         self.dongles_extra = []
         self.rtl = None
+        # antenna hardware endpoints (absent = older prawntenna -> 404)
+        self.serve_antenna = True
+        self.antenna_form = 'v-dipole'
+        self.antenna_tuned_mhz = 127.0
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -98,6 +102,18 @@ class FakeManager:
                         outer.rtl.start()
                     self._json({"success": True,
                                 "message": f"rtl_tcp serving on {RTL_PORT}"})
+                elif u.path == '/antenna_form' and outer.serve_antenna:
+                    if q.get('d', [None])[0] in ('test123', 'test456'):
+                        self._json({"success": True,
+                                    "antenna_form": outer.antenna_form})
+                    else:
+                        self._json({"success": False, "message": "unknown dongle"})
+                elif u.path == '/antenna_tuned' and outer.serve_antenna:
+                    if q.get('d', [None])[0] in ('test123', 'test456'):
+                        self._json({"success": True,
+                                    "tuned_mhz": outer.antenna_tuned_mhz})
+                    else:
+                        self._json({"success": False, "message": "unknown dongle"})
                 else:
                     self.send_response(404)
                     self.end_headers()
@@ -211,7 +227,53 @@ check("survived the failure", manager.publish_calls[-1] == ('test123', str(RTL_P
 manager.publish_fails = False
 manager.published = True
 
-print("6. integration: capture thread self-heals a dead rtl_tcp")
+print("6. unit: antenna hardware polled from the manager (two separate endpoints)")
+form, tuned = radio._manager_dongle_antenna(HOST, RTL_PORT)
+check("antenna form + tuned freq returned",
+      form == 'v-dipole' and tuned == 127.0, f"{form!r} {tuned!r}")
+
+print("7. unit: antenna endpoints absent (older prawntenna) -> (None, None), no raise")
+manager.serve_antenna = False
+form, tuned = radio._manager_dongle_antenna(HOST, RTL_PORT)
+check("both None on 404", form is None and tuned is None, f"{form!r} {tuned!r}")
+manager.serve_antenna = True
+
+print("8. unit: no manager / unknown port -> (None, None), no raise")
+form, tuned = radio._manager_dongle_antenna(HOST, 1)
+check("unreachable manager", form is None and tuned is None)
+form, tuned = radio._manager_dongle_antenna(HOST, 65500)
+check("port not in manager list", form is None and tuned is None)
+
+print("9. unit: add_dongle stores antenna fields on the entry")
+manager.published = True
+manager.dongles_extra = [{"id": "test456", "name": "Fake RTL 2",
+                          "port": RTL_PORT + 1, "published": True,
+                          "remembered_port": RTL_PORT + 1}]
+did2, created2 = radio.add_dongle(HOST, RTL_PORT + 1)
+e2 = state.sdrs[did2]
+check("entry carries antenna fields from the manager",
+      e2.get('antenna_form') == 'v-dipole'
+      and e2.get('antenna_tuned_mhz') == 127.0,
+      f"{e2.get('antenna_form')!r} {e2.get('antenna_tuned_mhz')!r}")
+radio.remove_dongle(did2)
+manager.dongles_extra = []
+
+print("10. unit: manager_dongle_list (prawntenna picker) incl. antenna fields")
+manager.published = True
+lst = radio.manager_dongle_list(HOST)
+check("one dongle listed with antenna fields",
+      len(lst) == 1 and lst[0]['id'] == 'test123' and lst[0]['port'] == RTL_PORT
+      and lst[0]['antenna_form'] == 'v-dipole' and lst[0]['antenna_tuned_mhz'] == 127.0
+      and lst[0]['published'] and not lst[0]['added'], json.dumps(lst))
+check("unreachable host -> empty list", radio.manager_dongle_list('127.0.0.1', api_port=1) == [])
+manager.serve_antenna = False
+lst = radio.manager_dongle_list(HOST)
+check("antenna endpoints absent -> null fields, still listed",
+      len(lst) == 1 and lst[0]['antenna_form'] is None
+      and lst[0]['antenna_tuned_mhz'] is None, json.dumps(lst))
+manager.serve_antenna = True
+
+print("11. integration: capture thread self-heals a dead rtl_tcp")
 # Nothing serves RTL_PORT yet and the manager says unpublished: the
 # thread's first connect fails, the helper must republish, and the next
 # retry (backoff <= 10 s) connects to the fake rtl_tcp the manager started.
