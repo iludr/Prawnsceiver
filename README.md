@@ -71,6 +71,14 @@ Live at: https://prawnceiver.derusi.de
   demod, CRC-24, CPR position, velocity), live aircraft map with
   dead-reckoning between positions, persistent every-aircraft-ever
   registry and coverage hull at `/adsb`
+- 📻 DAB+ broadcast radio — any dongle switches to the DAB+ role:
+  welle-cli demodulates the ensemble and decodes every service's audio
+  (MP3) and data, shown at `/dab`
+- 🌡️ 433 MHz ISM sensors — any dongle switches to the ISM role
+  (433.92 MHz): OOK telemetry from cheap thermo-hygrometers
+  (Nexus/Rubicson family) decoded in software, live at `/ism`
+- 🔋 Power monitoring — battery/PSU status from the dongle host shown
+  in the dashboard header (`/power.json`, WebSocket 'power' topic)
 - 📻 Mystery-carrier analysis — recordings of unknown signals can be
   decoded offline with `noaa_receiver/analysis/dmr.py`, a DMR (ETSI TS
   102 361) trunked-radio decoder for FM-demodulated WAVs: 4FSK slicing,
@@ -168,20 +176,29 @@ noaa_receiver/
 │                 #  AIS ships/messages + full backup/restore
 ├── archive.py    # local-first recording archiver (moves finished families to NFS)
 ├── tuner.py      # Prawntuner: receive-antenna tuning sessions
+├── io.py         # single background disk-I/O thread (keeps slow disk off live paths)
+├── power.py      # battery/PSU status for the dashboard power indicator
 ├── decoding/     # decode.py (dispatch: SatDump meteor_m2-x_lrpt + sstv),
 │                 # ais.py (AIS demod + ship database),
 │                 # orbcomm.py (Orbcomm SDPSK demod, band scan, capture thread),
 │                 # aprs.py (APRS Bell 202 AFSK / AX.25),
-│                 # pocsag.py (POCSAG paging), adsb.py (ADS-B Mode S)
+│                 # pocsag.py (POCSAG paging), adsb.py (ADS-B Mode S),
+│                 # adsb_readsb.py (readsb-backed ADS-B), adsb_countries.py (ICAO country lookup),
+│                 # dab.py (DAB+ broadcast via welle-cli), ism.py (433 MHz ISM sensors)
 ├── analysis/     # dmr.py (offline DMR Tier III decoder, WAV in → bursts out),
-│                 # iqscan.py (pre-flight raw-IQ recording analysis)
+│                 # iqscan.py (pre-flight raw-IQ recording analysis),
+│                 # waterfall.py (offline waterfall diagram generation)
 ├── sdr/          # radio.py (rtl_tcp capture + recording), dsp.py (per-block DSP chain),
-│                 # scan.py (frequency scanner)
+│                 # scan.py (frequency scanner), worker.py (capture worker process)
 ├── tracking/     # scheduler.py, passes.py (TLE prediction), plan.py, satnogs.py,
 │                 # txstatus.py (transmitter status)
 └── web/          # app.py (HTTP server), handler.py (endpoints), pages.py (+html/),
                   # history.py (pass history + recordings), thumbs.py
 ```
+
+Offline analysis toolkits live in `tools/` (not imported by the running
+station): `tools/iqband/` (raw-IQ band analysis + Orbcomm decode) and
+`tools/iq433/` (433 MHz ISM sensor protocol analysis).
 
 ## Setup
 
