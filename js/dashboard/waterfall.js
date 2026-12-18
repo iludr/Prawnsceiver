@@ -16,10 +16,10 @@ function updateZoomBadge(b) {
     if (!b.zoomBadge) return;
     const z = b.zoom || 1;
     if (z > 1.01) {
-        b.zoomBadge.style.display = 'block';
+        b.zoomBadge.hidden = false;
         b.zoomBadge.textContent = '🔍 ' + z.toFixed(1) + '×';
     } else {
-        b.zoomBadge.style.display = 'none';
+        b.zoomBadge.hidden = true;
     }
 }
 
@@ -132,9 +132,8 @@ function ensureWfBlock(meta) {
     const list = document.getElementById('wf-list');
     const block = document.createElement('div');
     block.className = 'wf-block';
-    block.style.cssText = 'margin-bottom:12px;padding-bottom:8px;border-bottom:1px solid #0f3460;';
     const head = document.createElement('div');
-    head.style.cssText = 'display:flex;align-items:center;gap:6px;font-size:0.9em;color:#a8b8d8;margin-bottom:3px;';
+    head.className = 'wf-block-head';
     const led = document.createElement('span');
     led.className = 'indicator yellow';
     const title = document.createElement('span');
@@ -147,12 +146,17 @@ function ensureWfBlock(meta) {
     // start collapsed — see dongleCardCollapsed.
     const cardBtn = document.createElement('button');
     cardBtn.className = 'wf-collapse-btn wf-card-btn';
+    cardBtn.type = 'button';
+    cardBtn.setAttribute('aria-label', 'Toggle dongle options card');
+    cardBtn.setAttribute('aria-expanded', 'true');
     cardBtn.textContent = '⚙';
     cardBtn.title = 'Hide/show this dongle\'s options card — the waterfall goes full width';
     cardBtn.onclick = () => toggleDongleCardCollapse(meta.id);
-    cardBtn.style.marginLeft = 'auto';
     const collapseBtn = document.createElement('button');
     collapseBtn.className = 'wf-collapse-btn';
+    collapseBtn.type = 'button';
+    collapseBtn.setAttribute('aria-label', 'Collapse or expand dongle');
+    collapseBtn.setAttribute('aria-expanded', 'true');
     collapseBtn.textContent = '▾';
     collapseBtn.title = 'Collapse/expand this dongle (waterfall + card)';
     collapseBtn.onclick = () => toggleDongleCollapse(meta.id);
@@ -186,10 +190,10 @@ function ensureWfBlock(meta) {
     dbScale.title = 'dBFS scale — Offset sets the center, Range the height';
     const dbScaleCtx = dbScale.getContext('2d');
     const gutter = document.createElement('div');
-    gutter.style.cssText = 'display:flex;flex-direction:column;flex-shrink:0;';
+    gutter.className = 'wf-gutter';
     gutter.appendChild(timeCanvas);
     const specGap = document.createElement('div');
-    specGap.style.height = '4px';
+    specGap.className = 'wf-spec-gap';
     gutter.appendChild(specGap);
     gutter.appendChild(dbScale);
     const wrap = document.createElement('div');
@@ -199,7 +203,6 @@ function ensureWfBlock(meta) {
     // and spectrum -- the dB scale gutter could never match that.
     // As flex items they stack exactly 300 + 4 + 110 px, like the
     // gutter column beside them.
-    wrap.style.cssText = 'position:relative;flex:1;min-width:0;display:flex;flex-direction:column;';
     const wfCanvas = document.createElement('canvas');
     wfCanvas.width = WF_WIDTH; wfCanvas.height = WF_HEIGHT;
     wfCanvas.className = 'wf-canvas';
@@ -231,39 +234,47 @@ function ensureWfBlock(meta) {
     if (meta.primary) {
         hl = document.createElement('div');
         hl.id = 'wf-highlight';
+        hl.className = 'wf-highlight';
+        hl.hidden = true;
         // left/width are computed from the zoom view in
         // updateDongleCard (zoom-aware band mapping)
-        hl.style.cssText = 'display:none;position:absolute;top:0;bottom:0;pointer-events:none;background:rgba(83,215,105,0.10);border-left:1px solid rgba(83,215,105,0.7);border-right:1px solid rgba(83,215,105,0.7);';
         const lbl = document.createElement('div');
         lbl.id = 'wf-highlight-label';
-        lbl.style.cssText = 'position:absolute;top:2px;left:50%;transform:translateX(-50%);background:#53d769;color:#1a1a2e;font-size:0.75em;padding:1px 6px;border-radius:3px;white-space:nowrap;';
+        lbl.className = 'wf-highlight-label';
         hl.appendChild(lbl);
         wrap.appendChild(hl);
     }
     // zoom badge: shown while zoomed in; click resets to 1x
-    const zoomBadge = document.createElement('div');
+    const zoomBadge = document.createElement('button');
+    zoomBadge.type = 'button';
+    zoomBadge.className = 'wf-zoom-badge';
+    zoomBadge.hidden = true;
+    zoomBadge.setAttribute('aria-label', 'Reset waterfall zoom');
     zoomBadge.title = 'Click to reset the zoom';
-    zoomBadge.style.cssText = 'position:absolute;top:2px;right:4px;background:rgba(0,0,0,0.65);color:#a8b8d8;font-size:0.75em;padding:1px 7px;border-radius:3px;cursor:pointer;display:none;z-index:5;';
     zoomBadge.addEventListener('mousedown', e => e.stopPropagation());
     wrap.appendChild(zoomBadge);
     // Satellite downlink marker: dashed line at the tracked
     // satellite's frequency (active or next pass) inside this view
     const satLine = document.createElement('div');
-    satLine.style.cssText = 'display:none;position:absolute;top:0;bottom:0;width:0;border-left:1px dashed rgba(52,152,219,0.85);pointer-events:none;z-index:4;';
+    satLine.className = 'wf-sat-line';
+    satLine.hidden = true;
     const satLineLbl = document.createElement('div');
-    satLineLbl.style.cssText = 'position:absolute;top:2px;left:0;transform:translateX(-50%);background:rgba(52,152,219,0.9);color:#1a1a2e;font-size:0.75em;padding:1px 6px;border-radius:3px;white-space:nowrap;';
+    satLineLbl.className = 'wf-sat-label';
+    satLineLbl.hidden = true;
     satLine.appendChild(satLineLbl);
     wrap.appendChild(satLine);
     const overlay = document.createElement('canvas');
-    overlay.style.cssText = 'display:none;position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;';
+    overlay.className = 'wf-overlay';
+    overlay.hidden = true;
     wrap.appendChild(overlay);
     // Selected (recorded) range band: shown while this dongle has a
     // manual frequency or bandwidth selection — the drag result, the
     // card controls, everything lands here
     const selHl = document.createElement('div');
-    selHl.style.cssText = 'display:none;position:absolute;top:0;bottom:0;pointer-events:none;background:rgba(243,156,18,0.10);border-left:1px solid rgba(243,156,18,0.75);border-right:1px solid rgba(243,156,18,0.75);';
+    selHl.className = 'wf-selection';
+    selHl.hidden = true;
     const selLbl = document.createElement('div');
-    selLbl.style.cssText = 'position:absolute;bottom:2px;left:50%;transform:translateX(-50%);background:#f39c12;color:#1a1a2e;font-size:0.75em;padding:1px 6px;border-radius:3px;white-space:nowrap;';
+    selLbl.className = 'wf-selection-label';
     selHl.appendChild(selLbl);
     wrap.appendChild(selHl);
     const hover = document.createElement('canvas');
@@ -290,13 +301,21 @@ function ensureWfBlock(meta) {
     // the dongle's IQ, so no waterfall rows flow anyway
     const mapWrap = document.createElement('div');
     mapWrap.className = 'adsb-minimap';
-    mapWrap.style.cssText = 'display:none;position:relative;height:' + WF_HEIGHT + 'px;background:#000;border:1px solid #0f3460;border-radius:4px;overflow:hidden;';
+    mapWrap.hidden = true;
+    mapWrap.style.height = WF_HEIGHT + 'px';
     const mapBar = document.createElement('div');
-    mapBar.style.cssText = 'position:absolute;top:0;left:0;right:0;z-index:500;display:flex;justify-content:space-between;padding:2px 6px;background:rgba(0,0,0,0.65);color:#a8b8d8;font-size:0.75em;pointer-events:none;';
-    mapBar.innerHTML = '<span id="adsb-mini-stats-' + meta.id + '">✈️ ADS-B live map</span><a href="/adsb" style="pointer-events:auto;color:#4da6ff;text-decoration:none;">→ full page</a>';
+    mapBar.className = 'adsb-map-bar';
+    const mapStats = document.createElement('span');
+    mapStats.id = 'adsb-mini-stats-' + meta.id;
+    mapStats.textContent = '✈️ ADS-B live map';
+    const mapLink = document.createElement('a');
+    mapLink.href = '/adsb';
+    mapLink.textContent = '→ full page';
+    mapBar.appendChild(mapStats);
+    mapBar.appendChild(mapLink);
     mapWrap.appendChild(mapBar);
     const mapEl = document.createElement('div');
-    mapEl.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;';
+    mapEl.className = 'adsb-map';
     mapWrap.appendChild(mapEl);
     wfPart.appendChild(mapWrap);
     // The dongle control card is created into this holder — waterfall
@@ -347,7 +366,7 @@ function ensureWfBlock(meta) {
     };
     applyDongleCollapse(meta.id);
     applyDongleCardCollapse(meta.id);
-    if (wfOverlayOn) { overlay.style.display = 'block'; drawWfOverlay(); }
+    if (wfOverlayOn) { overlay.hidden = false; drawWfOverlay(); }
     return b;
 }
 
@@ -370,9 +389,9 @@ function loadLeaflet() {
     return leafletPromise;
 }
 function miniAdsbAltColor(a) {
-    if (a.onground) return '#888888';
+    if (a.onground) return '#8291a7';
     const alt = a.alt_ft;
-    if (alt === undefined || alt === null) return '#f39c12';
+    if (alt === undefined || alt === null) return '#fbbf24';
     const t = Math.min(1, Math.max(0, alt / 45000));   // 0..45k ft
     const hue = 30 + (270 - 30) * t;                    // orange -> violet
     return 'hsl(' + Math.round(hue) + ', 85%, 55%)';
@@ -402,15 +421,15 @@ async function applyAdsbMapView(b, d) {
         // failure so a later poll retries (a permanently-true mapOn
         // with no miniMap would early-return forever).
         b.mapOn = true;
-        b.rowEl.style.display = 'none';
-        b.labelsEl.style.display = 'none';
-        b.mapWrap.style.display = 'block';
+        b.rowEl.hidden = true;
+        b.labelsEl.hidden = true;
+        b.mapWrap.hidden = false;
         const ok = await loadLeaflet();
         if (!ok || !b.mapOn) {
             b.mapOn = false;
-            b.rowEl.style.display = '';
-            b.labelsEl.style.display = '';
-            b.mapWrap.style.display = 'none';
+            b.rowEl.hidden = false;
+            b.labelsEl.hidden = false;
+            b.mapWrap.hidden = true;
             return;
         }
         if (!b.miniMap) {
@@ -424,9 +443,9 @@ async function applyAdsbMapView(b, d) {
         b.miniMap.invalidateSize();
     } else {
         b.mapOn = false;
-        b.rowEl.style.display = '';
-        b.labelsEl.style.display = '';
-        b.mapWrap.style.display = 'none';
+        b.rowEl.hidden = false;
+        b.labelsEl.hidden = false;
+        b.mapWrap.hidden = true;
         if (b.miniMap) b.miniMap.invalidateSize();
     }
 }
@@ -527,9 +546,9 @@ function wireWfInteractions(b, wrap, wfCanvas, meta) {
             const xa = Math.min(drag.x0, drag.x1), xb = Math.max(drag.x0, drag.x1);
             const { frac: fa } = freqAt(xa), { frac: fb } = freqAt(xb);
             const pa = fa * w, pb = fb * w;
-            ctx.fillStyle = 'rgba(83, 215, 105, 0.12)';
+            ctx.fillStyle = 'rgba(94, 234, 212, 0.12)';
             ctx.fillRect(pa, 0, pb - pa, h);
-            ctx.strokeStyle = 'rgba(83, 215, 105, 0.9)';
+            ctx.strokeStyle = 'rgba(94, 234, 212, 0.9)';
             ctx.setLineDash([]);
             for (const px of [pa, pb]) {
                 ctx.beginPath(); ctx.moveTo(px, 0); ctx.lineTo(px, h); ctx.stroke();
@@ -546,7 +565,7 @@ function wireWfInteractions(b, wrap, wfCanvas, meta) {
             lx = Math.min(w - tw - 6, Math.max(6, lx));
             ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
             ctx.fillRect(lx - 3, 4, tw + 6, 17);
-            ctx.fillStyle = '#53d769';
+            ctx.fillStyle = '#5eead4';
             ctx.fillText(label, lx, 17);
             return;
         }
@@ -808,7 +827,7 @@ function drawWaterfall(b, dbRow, srcBin) {
         const now = Date.now();
         if (now - (b.lastTickTs || 0) > wfTickSec(b) * 1000) {
             b.lastTickTs = now;
-            b.timeCtx.fillStyle = '#a8b8d8';
+            b.timeCtx.fillStyle = '#a2b1c5';
             b.timeCtx.font = '11px monospace';
             b.timeCtx.textBaseline = 'top';
             b.timeCtx.fillText(new Date().toTimeString().slice(0, 8), 2, 1);
@@ -832,7 +851,7 @@ function drawDbScale(b) {
     for (let db = Math.ceil(bot / 20) * 20; db <= top; db += 20) {
         const y = (top - db) / (top - bot) * SPEC_HEIGHT;
         // number + tick, right-aligned against the spectrum pane
-        ctx.fillStyle = '#5c7290';
+        ctx.fillStyle = '#8291a7';
         ctx.textAlign = 'right';
         ctx.fillText(String(db), 47, Math.max(5, Math.min(SPEC_HEIGHT - 5, y)));
         ctx.fillRect(50, Math.round(y), 3, 1);
@@ -842,7 +861,7 @@ function drawDbScale(b) {
     ctx.translate(6, SPEC_HEIGHT / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#5c7290';
+    ctx.fillStyle = '#8291a7';
     ctx.fillText('dBFS', 0, 0);
     ctx.restore();
 }
@@ -876,7 +895,7 @@ function drawSpectrum(b, dbRow, srcBin) {
     ctx.drawImage(b.specBg, 0, 0);
     drawDbScale(b);
     // trace (the palette color, so the pane reads at a glance)
-    ctx.strokeStyle = '#53d769';
+    ctx.strokeStyle = '#5eead4';
     ctx.lineWidth = 1;
     ctx.beginPath();
     for (let x = 0; x < WF_WIDTH; x++) {
@@ -888,7 +907,7 @@ function drawSpectrum(b, dbRow, srcBin) {
     // tuning line: the tracked center (kHz 0 in the rotated frame)
     const cx = wfKhzToPct(b, 0) / 100 * WF_WIDTH;
     if (cx >= 0 && cx <= WF_WIDTH) {
-        ctx.strokeStyle = '#53d769';
+        ctx.strokeStyle = '#5eead4';
         ctx.setLineDash([4, 3]);
         ctx.beginPath(); ctx.moveTo(cx, 0); ctx.lineTo(cx, SPEC_HEIGHT); ctx.stroke();
         ctx.setLineDash([]);
@@ -1027,7 +1046,7 @@ function connectWaterfallWS() {
                 if (x0 >= WF_WIDTH || xa + w <= 0) return;
                 if (wfPainter) wfPainter.postMessage({type: 'mark', id: did, x0, w});
                 else {
-                    b.wfCtx.fillStyle = 'rgba(231, 76, 60, 0.95)';
+                    b.wfCtx.fillStyle = 'rgba(251, 113, 133, 0.95)';
                     b.wfCtx.fillRect(x0, 0,
                         Math.min(WF_WIDTH, xa + w) - x0, 3);
                 }
@@ -1150,7 +1169,7 @@ function replayWaterfall(b) {
         const ctx = b.timeCtx;
         ctx.fillStyle = '#000';
         ctx.fillRect(0, 0, 54, WF_HEIGHT);
-        ctx.fillStyle = '#a8b8d8';
+        ctx.fillStyle = '#a2b1c5';
         ctx.font = '11px monospace';
         ctx.textBaseline = 'top';
         const tickMs = wfTickSec(b) * 1000;
@@ -1199,9 +1218,11 @@ function updateFreqLabels(freqMHz) {
 function toggleWfOverlay() {
     wfOverlayOn = !wfOverlayOn;
     for (const idx in wfBlocks) {
-        wfBlocks[idx].overlay.style.display = wfOverlayOn ? 'block' : 'none';
+        wfBlocks[idx].overlay.hidden = !wfOverlayOn;
     }
-    document.getElementById('wf-overlay-btn').textContent = wfOverlayOn ? '🧭 Bands ✓' : '🧭 Bands';
+    const button = document.getElementById('wf-overlay-btn');
+    button.textContent = wfOverlayOn ? 'Band overlays ✓' : 'Band overlays';
+    button.setAttribute('aria-pressed', String(wfOverlayOn));
     if (wfOverlayOn) drawWfOverlay();
 }
 
@@ -1257,16 +1278,16 @@ function drawWfOverlay() {
     const lrpt = !!(satTrackInfo && /meteor/i.test(satTrackInfo.name || ''));
     const sigHalf = lrpt ? 60 : 17.5;
     const sigName = lrpt ? 'LRPT signal \u00b160 kHz' : 'SSTV/FM signal \u00b117.5 kHz';
-    ctx.fillStyle = 'rgba(83, 215, 105, 0.08)';
+    ctx.fillStyle = 'rgba(94, 234, 212, 0.08)';
     ctx.fillRect(x(-sigHalf), 0, x(sigHalf) - x(-sigHalf), h);
-    ctx.strokeStyle = 'rgba(83, 215, 105, 0.5)';
+    ctx.strokeStyle = 'rgba(94, 234, 212, 0.5)';
     ctx.setLineDash([]);
     for (const k of [-sigHalf, sigHalf]) {
         ctx.beginPath(); ctx.moveTo(x(k), 0); ctx.lineTo(x(k), h); ctx.stroke();
     }
 
     // Recorded (demod) passband edges at the ACTUAL bandwidth
-    ctx.strokeStyle = 'rgba(243, 156, 18, 0.8)';
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.8)';
     if (bwKhz < 120) {
         ctx.setLineDash([5, 4]);
         for (const k of [-bwKhz, bwKhz]) {
@@ -1283,7 +1304,7 @@ function drawWfOverlay() {
 
     // DC spike: dongle is tuned +60 kHz off, so the spike sits at
     // +60 kHz — the middle of the right half of the display
-    ctx.strokeStyle = 'rgba(231, 76, 60, 0.9)';
+    ctx.strokeStyle = 'rgba(251, 113, 133, 0.9)';
     ctx.setLineDash([2, 3]);
     ctx.beginPath(); ctx.moveTo(x(60), 0); ctx.lineTo(x(60), h); ctx.stroke();
     ctx.setLineDash([]);
@@ -1291,7 +1312,7 @@ function drawWfOverlay() {
     // kHz axis relative to the target center, along the bottom
     ctx.font = '12px monospace';
     ctx.textAlign = 'center';
-    ctx.fillStyle = '#888';
+    ctx.fillStyle = '#8291a7';
     // axis ticks adapt to the zoom window
     const stepKhz = spanHalf <= 4 ? 1 : spanHalf <= 8 ? 2.5 : spanHalf <= 15 ? 5
                   : spanHalf <= 30 ? 10 : spanHalf <= 60 ? 30 : 60;
@@ -1313,21 +1334,21 @@ function drawWfOverlay() {
         const x1 = Math.max(0, x(loK)), x2 = Math.min(w, x(hiK));
         if (x2 - x1 < 2) continue;
         const isCenter = centerMHz >= band.lo && centerMHz < band.hi;
-        ctx.fillStyle = isCenter ? 'rgba(83, 215, 105, 0.13)' : 'rgba(120, 144, 180, 0.07)';
+        ctx.fillStyle = isCenter ? 'rgba(94, 234, 212, 0.13)' : 'rgba(120, 144, 180, 0.07)';
         ctx.fillRect(x1, 0, x2 - x1, h);
-        if (x2 - x1 > 70) wfOverlayLabel(ctx, (x1 + x2) / 2, 30, band.name, isCenter ? '#53d769' : '#8fa3c8');
+        if (x2 - x1 > 70) wfOverlayLabel(ctx, (x1 + x2) / 2, 30, band.name, isCenter ? '#5eead4' : '#8291a7');
     }
 
     // Labels (only what is inside the visible window)
-    if (inView(0)) wfOverlayLabel(ctx, x(0), 44, sigName, '#53d769');
+    if (inView(0)) wfOverlayLabel(ctx, x(0), 44, sigName, '#5eead4');
     if (bwKhz < 120) {
-        if (inView(-bwKhz)) wfOverlayLabel(ctx, x(-bwKhz) + 6, 16, '◄ recorded ±' + bwKhz + ' kHz', '#f39c12', 'left');
-        if (inView(bwKhz)) wfOverlayLabel(ctx, x(bwKhz) - 6, 16, 'recorded ±' + bwKhz + ' kHz ►', '#f39c12', 'right');
+        if (inView(-bwKhz)) wfOverlayLabel(ctx, x(-bwKhz) + 6, 16, '◄ recorded ±' + bwKhz + ' kHz', '#fbbf24', 'left');
+        if (inView(bwKhz)) wfOverlayLabel(ctx, x(bwKhz) - 6, 16, 'recorded ±' + bwKhz + ' kHz ►', '#fbbf24', 'right');
     } else {
-        if (inView(0)) wfOverlayLabel(ctx, x(0), 16, 'recorded: full ±120 kHz band', '#f39c12');
+        if (inView(0)) wfOverlayLabel(ctx, x(0), 16, 'recorded: full ±120 kHz band', '#fbbf24');
     }
     if (inView(0)) wfOverlayLabel(ctx, x(0), h - 30, 'signal meter ±5 kHz', '#2ecc71');
-    if (inView(60)) wfOverlayLabel(ctx, x(60), h - 12, 'DC spike +60 kHz', '#e74c3c');
+    if (inView(60)) wfOverlayLabel(ctx, x(60), h - 12, 'DC spike +60 kHz', '#fb7185');
     }
 }
 
@@ -1356,6 +1377,8 @@ async function fetchWaterfall() {
 // topic push
 function applyDongles(dongles) {
     try {
+        if (!Array.isArray(dongles)) throw new Error('dongles.json did not return an array');
+        document.getElementById('wf-empty').hidden = dongles.length > 0;
         // prune blocks/cards of dongles removed at runtime
         // (Set lookup: O(1) per block instead of O(n) some() scan)
         const activeIds = new Set(dongles.map(d => d.id));
@@ -1386,7 +1409,7 @@ function applyDongles(dongles) {
         // the overlay follows per-dongle geometry (recorded
         // bandwidth, override frequencies) — redraw with the poll
         if (wfOverlayOn) drawWfOverlay();
-    } catch(e) { /* bad data — cards keep last state */ }
+    } catch(e) { console.error('Dongle state apply failed:', e); }
 }
 
 // Polling-fallback row fetch (only while the WebSocket is down):

@@ -16,6 +16,7 @@ function applyDongleCollapse(serial) {
     if (b) {
         b.block.classList.toggle('wf-block-collapsed', collapsed);
         b.collapseBtn.classList.toggle('collapsed', collapsed);
+        b.collapseBtn.setAttribute('aria-expanded', String(!collapsed));
     }
 }
 function toggleDongleCollapse(serial) {
@@ -40,8 +41,9 @@ function applyDongleCardCollapse(serial) {
     const b = wfBlocks[serial];
     if (!b) return;
     const collapsed = dongleCardCollapsed(serial);
-    b.cardHolder.style.display = collapsed ? 'none' : '';
+    b.cardHolder.hidden = collapsed;
     b.cardBtn.classList.toggle('collapsed', collapsed);
+    b.cardBtn.setAttribute('aria-expanded', String(!collapsed));
 }
 function toggleDongleCardCollapse(serial) {
     try {
@@ -57,11 +59,11 @@ function dongleModeChanged() {
     const mode = document.getElementById('add-dongle-mode').value;
     const usb = mode === 'usb';
     const pna = mode === 'prawntenna';
-    document.getElementById('add-dongle-host').style.display = usb ? 'none' : '';
-    document.getElementById('add-dongle-port').style.display = usb || pna ? 'none' : '';
-    document.getElementById('add-dongle-usb').style.display = usb ? '' : 'none';
-    document.getElementById('add-dongle-refresh').style.display = (usb || pna) ? '' : 'none';
-    document.getElementById('add-dongle-prawntenna-list').style.display = pna ? '' : 'none';
+    document.getElementById('add-dongle-host-field').hidden = usb;
+    document.getElementById('add-dongle-port-field').hidden = usb || pna;
+    document.getElementById('add-dongle-usb-field').hidden = !usb;
+    document.getElementById('add-dongle-refresh').hidden = !(usb || pna);
+    document.getElementById('add-dongle-prawntenna-list').hidden = !pna;
     if (usb && document.getElementById('add-dongle-usb').options.length <= 1) fetchUsbDongles(false);
     if (pna) fetchPrawntennaDongles();
 }
@@ -69,19 +71,28 @@ function dongleModeChanged() {
 async function fetchPrawntennaDongles() {
     const host = document.getElementById('add-dongle-host').value.trim();
     const box = document.getElementById('add-dongle-prawntenna-list');
-    if (!host) { box.innerHTML = ''; return; }
-    box.innerHTML = '<div style="color:#888;">querying prawntenna manager on ' + host + ':8080 …</div>';
+    const request = (fetchPrawntennaDongles._request || 0) + 1;
+    fetchPrawntennaDongles._request = request;
+    const showMessage = (text, isError) => {
+        const message = document.createElement('div');
+        message.className = 'discovery-message' + (isError ? ' error' : '');
+        message.textContent = text;
+        box.replaceChildren(message);
+    };
+    if (!host) { box.replaceChildren(); return; }
+    showMessage(`Querying prawntenna manager on ${host}:8080 …`, false);
     try {
         const res = await fetch('/prawntenna_dongles?host=' + encodeURIComponent(host));
         const data = await res.json();
-        if (!data.success) { box.innerHTML = '<div style="color:#e74c3c;">error: ' + (data.error || '?') + '</div>'; return; }
+        if (request !== fetchPrawntennaDongles._request) return;
+        if (!data.success) { showMessage('Error: ' + (data.error || '?'), true); return; }
         const dongles = data.dongles || [];
-        if (!dongles.length) { box.innerHTML = '<div style="color:#888;">no manager answer on ' + host + ':8080 (or no dongles)</div>'; return; }
-        box.innerHTML = '';
+        if (!dongles.length) { showMessage(`No manager answer on ${host}:8080 (or no dongles)`, false); return; }
+        box.replaceChildren();
         for (const d of dongles) {
             if (!d.published) continue;      // only published = rtl_tcp serving
             const row = document.createElement('label');
-            row.style.cssText = 'display:flex;gap:6px;align-items:center;padding:2px 0;cursor:pointer;';
+            row.className = 'discovery-option';
             const cb = document.createElement('input');
             cb.type = 'checkbox';
             cb.value = d.port;
@@ -97,9 +108,9 @@ async function fetchPrawntennaDongles() {
             row.appendChild(info);
             box.appendChild(row);
         }
-        if (!box.children.length) box.innerHTML = '<div style="color:#888;">no published dongles on ' + host + '</div>';
+        if (!box.children.length) showMessage(`No published dongles on ${host}`, false);
     } catch (e) {
-        box.innerHTML = '<div style="color:#e74c3c;">receiver unreachable</div>';
+        if (request === fetchPrawntennaDongles._request) showMessage('Receiver unreachable', true);
     }
 }
 
@@ -234,41 +245,41 @@ function applyDongleRole(c, d) {
     // listening demod — see live_audio_demod), except DAB whose
     // audio comes from welle-cli's MP3 streams.
     const dedicated = role === 'ais' || role === 'orbcomm' || role === 'aprs' || role === 'pocsag' || role === 'adsb' || role === 'ism' || role === 'acars' || role === 'dab';
-    const free = role === 'manual' ? '' : 'none';
-    c.tuneRow.style.display = free;
-    c.nudgeRow.style.display = free;
-    c.nudgeRow2.style.display = free;
-    c.tuneHint.style.display = free;
+    const manual = role === 'manual';
+    c.tuneRow.hidden = !manual;
+    c.nudgeRow.hidden = !manual;
+    c.nudgeRow2.hidden = !manual;
+    c.tuneHint.hidden = !manual;
     // the direct-sampling checkbox is pointless on Blog V4/V4L:
     // they receive HF natively via the upconverter (and direct
     // sampling yields no signal there) — hide it, HF range stays
-    c.dsRow.style.display = (free === '' && !/Blog V4/.test(d.usb_name || '')) ? '' : 'none';
+    c.dsRow.hidden = !manual || /Blog V4/.test(d.usb_name || '');
     // the bias-tee row exists on Blog V4/V4L dongles only (they
     // have the hardware); it stays visible in every role — it
     // powers the antenna/LNA regardless of what is received
-    c.biasRow.style.display = d.bias_tee_supported ? '' : 'none';
-    c.bwRow.style.display = free;
-    c.scanRow.style.display = free;
-    c.scanRow2.style.display = free;
-    c.secTune.style.display = free;
+    c.biasRow.hidden = !d.bias_tee_supported;
+    c.bwRow.hidden = !manual;
+    c.scanRow.hidden = !manual;
+    c.scanRow2.hidden = !manual;
+    c.secTune.hidden = !manual;
     const onSat = role === 'sat_meteor' || role === 'sat_iss';
     // the demod selector also serves the satellite roles: pick the
     // live-listening demodulation for a pass (FM, USB, ...)
-    const demodCtl = (role === 'manual' || onSat || (dedicated && role !== 'dab')) ? '' : 'none';
-    c.modeRow.style.display = demodCtl;
-    c.secMode.style.display = demodCtl;
-    c.secBw.style.display = free;
-    c.secScan.style.display = free;
-    c.recBtn.style.display = (onSat || role === 'manual') ? '' : 'none';
-    c.listenBtn.style.display = (onSat || role === 'manual' || (dedicated && role !== 'dab')) ? '' : 'none';
+    const demodVisible = manual || onSat || (dedicated && role !== 'dab');
+    c.modeRow.hidden = !demodVisible;
+    c.secMode.hidden = !demodVisible;
+    c.secBw.hidden = !manual;
+    c.secScan.hidden = !manual;
+    c.recBtn.hidden = !(onSat || manual);
+    c.listenBtn.hidden = !(onSat || manual || (dedicated && role !== 'dab'));
     // the ISS digipeater checkbox only exists in APRS mode
-    c.aprsIssRow.style.display = role === 'aprs' ? 'flex' : 'none';
-    c.aprsLasarRow.style.display = role === 'aprs' ? 'flex' : 'none';
+    c.aprsIssRow.hidden = role !== 'aprs';
+    c.aprsLasarRow.hidden = role !== 'aprs';
     // the auto-join checkbox matters in the dedicated roles —
     // and stays visible while the dongle is auto-joined
     // mid-pass (role flags cleared, auto_sat still set), so it
     // can be switched off again
-    c.autoSatRow.style.display = (dedicated || d.auto_sat) ? 'flex' : 'none';
+    c.autoSatRow.hidden = !(dedicated || d.auto_sat);
     if (c.roleSel._last !== role) { c.roleSel._last = role; c.roleSel.value = role; }
     c.roleLast = role;
     // the live-audio stream only drops for DAB (its audio comes
@@ -282,21 +293,20 @@ function ensureDongleCard(d) {
     // ensureWfBlock) — waterfall and controls belong to one container
     const col = (wfBlocks[d.id] && wfBlocks[d.id].cardHolder) || document.getElementById('wf-list');
     const card = document.createElement('div');
-    card.className = 'status-item';
+    card.className = 'status-item dongle-card';
     // flex:1 stretches the card to line up with its waterfall block;
     // the border visually separates the dongles
-    card.style.cssText = 'flex:1;display:flex;flex-direction:column;border-bottom:1px solid #0f3460;margin-bottom:8px;';
     // Identity header: connection LED, dongle name (USB name +
     // serial, else the rtl_tcp address), the source this dongle is
     // fed from, and the live tuned frequency — the waterfall block
     // head above only carries the dongle number
     const idHead = document.createElement('div');
-    idHead.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    idHead.className = 'dongle-id-head';
     const idLed = document.createElement('span');
     idLed.className = 'indicator yellow';
     idLed.title = 'green = capture streaming, red = disconnected';
     const idName = document.createElement('span');
-    idName.style.cssText = 'font-weight:bold;color:#e0e0e0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    idName.className = 'dongle-id-name';
     idName.textContent = (d.usb_name
         ? `${d.usb_name}${d.usb_serial ? ' (SN ' + d.usb_serial + ')' : ''}`
         : d.host) + (d.primary ? ' ★' : '');
@@ -304,20 +314,20 @@ function ensureDongleCard(d) {
                              : 'Secondary dongle';
     idHead.appendChild(idLed); idHead.appendChild(idName);
     const srcLine = document.createElement('div');
-    srcLine.style.cssText = 'font-size:0.75em;color:#888;margin-top:1px;';
+    srcLine.className = 'dongle-source';
     srcLine.textContent = d.id.startsWith('usb:')
         ? `🔌 USB device ${d.id.slice(4)} on the receiver host · ${d.tuner || 'rtl_sdr'}`
         : `📡 TCP ${d.label} · ${d.tuner || 'rtl_tcp'}`;
     srcLine.title = 'Tuner chip as reported by the rtl_tcp handshake (Blog V4/V4L recognized by USB product string — their R828D/R828S reports as R820T over I2C)';
     const freqLine = document.createElement('div');
-    freqLine.style.cssText = 'margin-top:5px;font-size:1.05em;font-weight:bold;color:#53d769;';
+    freqLine.className = 'dongle-frequency';
     freqLine.textContent = '—';
     freqLine.title = 'This dongle\'s effective frequency: its manual override if set, else the shared satellite tune';
     // Small section headers structure the card: identity → signal
     // → recording → tuning → bandwidth → scan
     const mkSec = (label) => {
         const s = document.createElement('div');
-        s.style.cssText = 'font-size:0.7em;color:#666;text-transform:uppercase;letter-spacing:0.06em;margin:9px 0 3px 0;border-bottom:1px solid rgba(15,52,96,0.8);padding-bottom:1px;';
+        s.className = 'dongle-section';
         s.textContent = label;
         return s;
     };
@@ -325,28 +335,26 @@ function ensureDongleCard(d) {
     // manual override if set, else the shared tune) — orientation
     // for what the waterfall is currently looking at
     const bandTxt = document.createElement('div');
-    bandTxt.style.cssText = 'font-size:0.75em;color:#a8b8d8;background:rgba(15,52,96,0.5);border:1px solid #0f3460;border-radius:3px;padding:3px 5px;line-height:1.5;';
+    bandTxt.className = 'dongle-band';
     const sigRow = document.createElement('div');
-    sigRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:5px;font-size:0.9em;';
+    sigRow.className = 'signal-row';
     const sigVal = document.createElement('span');
-    sigVal.style.cssText = 'color:#e0e0e0;min-width:44px;';
+    sigVal.className = 'signal-value';
     const bar = document.createElement('div');
     bar.className = 'signal-bar';
-    bar.style.flex = '1';
     const sigFill = document.createElement('div');
     sigFill.className = 'signal-fill';
-    sigFill.style.width = '0%';
     bar.appendChild(sigFill);
     sigRow.appendChild(sigVal); sigRow.appendChild(bar);
     const tl = document.createElement('canvas');
     tl.width = 250; tl.height = 46;
-    tl.style.cssText = 'width:100%;height:46px;background:#000;border:1px solid #0f3460;border-radius:4px;margin-top:5px;';
+    tl.className = 'signal-timeline';
     const recRow = document.createElement('div');
-    recRow.style.cssText = 'display:flex;align-items:center;gap:6px;margin-top:5px;font-size:0.85em;';
+    recRow.className = 'recording-row';
     const recLed = document.createElement('span');
     recLed.className = 'indicator red';
     const recTxt = document.createElement('span');
-    recTxt.style.cssText = 'color:#a8b8d8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    recTxt.className = 'recording-text';
     recTxt.textContent = 'Idle';
     recRow.appendChild(recLed); recRow.appendChild(recTxt);
     // Manual raw-IQ recording (/record_dongle): captures this
@@ -357,7 +365,8 @@ function ensureDongleCard(d) {
     const recBtn = document.createElement('button');
     recBtn.textContent = '⏺ Record';
     recBtn.title = 'Record this dongle\'s raw baseband IQ — the analysis zip (raw IQ + description.json + waterfall) downloads when stopped';
-    recBtn.style.cssText = 'flex:0 0 auto;margin-left:auto;padding:2px 8px;background:rgba(231,76,60,0.15);color:#e07890;border:1px solid #e07890;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    recBtn.className = 'btn btn-danger btn-compact';
+    recBtn.type = 'button';
     const sn_rec = d.id;
     recBtn.onclick = () => {
         const cur = !!(dongleCards[sn_rec] && dongleCards[sn_rec].lastD && dongleCards[sn_rec].lastD.manual_recording);
@@ -377,20 +386,23 @@ function ensureDongleCard(d) {
     // Manual frequency override: 1 kHz steps (input + Tune), quick
     // nudges, and Sync to rejoin the shared frequency
     const tuneRow = document.createElement('div');
-    tuneRow.style.cssText = 'display:flex;gap:4px;align-items:center;margin-top:6px;';
+    tuneRow.className = 'control-row';
     const dinput = document.createElement('input');
     dinput.type = 'number'; dinput.step = 'any'; dinput.min = '24'; dinput.max = '1766';
-    dinput.style.cssText = 'flex:1;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.9em;';
+    dinput.className = 'control-input';
+    dinput.setAttribute('aria-label', 'Frequency in MHz');
     const dTune = document.createElement('button');
     dTune.textContent = 'Tune';
-    dTune.style.cssText = 'padding:2px 8px;background:#53d769;color:#1a1a2e;border:none;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    dTune.className = 'btn btn-primary btn-compact';
+    dTune.type = 'button';
     tuneRow.appendChild(dinput); tuneRow.appendChild(dTune);
     const nudgeRow = document.createElement('div');
-    nudgeRow.style.cssText = 'display:flex;gap:4px;margin-top:4px;';
+    nudgeRow.className = 'nudge-row';
     const mkNudge = (label) => {
         const b = document.createElement('button');
         b.textContent = label;
-        b.style.cssText = 'flex:1;padding:2px 0;background:#0f3460;color:#53d769;border:1px solid #53d769;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+        b.className = 'btn btn-secondary btn-compact';
+        b.type = 'button';
         return b;
     };
     // fine steps (SSB/CW signals) + Sync to rejoin the shared tune
@@ -398,7 +410,7 @@ function ensureDongleCard(d) {
     nudgeRow.appendChild(dMinus); nudgeRow.appendChild(dPlus); nudgeRow.appendChild(dSync);
     // coarse steps for jumping between signals across the waterfall
     const nudgeRow2 = document.createElement('div');
-    nudgeRow2.style.cssText = 'display:flex;gap:4px;margin-top:4px;';
+    nudgeRow2.className = 'nudge-row';
     const dM100 = mkNudge('−100 kHz'), dM10 = mkNudge('−10 kHz'),
           dP10 = mkNudge('+10 kHz'), dP100 = mkNudge('+100 kHz');
     nudgeRow2.appendChild(dM100); nudgeRow2.appendChild(dM10);
@@ -407,13 +419,14 @@ function ensureDongleCard(d) {
     // the FM demod — what ends up in the WAV and live audio. Auto =
     // mode default (full band on FM broadcast, 22 kHz on satellites)
     const bwRow = document.createElement('div');
-    bwRow.style.cssText = 'display:flex;gap:4px;align-items:center;margin-top:4px;font-size:0.8em;';
+    bwRow.className = 'control-row';
     // Free-entry field: any 1-120 kHz value (Enter or Set applies),
     // empty = auto. Datalist offers the log-scale presets.
     const bwInput = document.createElement('input');
     bwInput.type = 'text'; bwInput.inputMode = 'decimal';
     bwInput.placeholder = 'auto';
-    bwInput.style.cssText = 'flex:1;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.9em;text-align:center;';
+    bwInput.className = 'control-input';
+    bwInput.setAttribute('aria-label', 'Recorded bandwidth in kHz');
     bwInput.setAttribute('list', 'bw-presets');
     const bwList = document.createElement('datalist');
     bwList.id = 'bw-presets';
@@ -424,7 +437,8 @@ function ensureDongleCard(d) {
     }
     const bwSet = document.createElement('button');
     bwSet.textContent = 'Set';
-    bwSet.style.cssText = 'flex:0 0 auto;padding:2px 8px;background:#53d769;color:#1a1a2e;border:none;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    bwSet.className = 'btn btn-primary btn-compact';
+    bwSet.type = 'button';
     const sn_bw = d.id;
     const doBwSet = () => {
         const raw = bwInput.value.trim().toLowerCase();
@@ -457,7 +471,8 @@ function ensureDongleCard(d) {
     const bwFit = document.createElement('button');
     bwFit.textContent = 'Fit';
     bwFit.title = 'Measure the signal on the current tune and fit the recorded bandwidth to it';
-    bwFit.style.cssText = 'flex:0 0 auto;padding:2px 8px;background:#0f3460;color:#53d769;border:1px solid #53d769;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    bwFit.className = 'btn btn-secondary btn-compact';
+    bwFit.type = 'button';
     const sn_fit = d.id;
     bwFit.onclick = () => {
         bwFit.disabled = true;
@@ -482,9 +497,10 @@ function ensureDongleCard(d) {
     // the live audio and the WAV. Auto = FM everywhere except the
     // airband (118-137 MHz) which demodulates AM.
     const modeRow = document.createElement('div');
-    modeRow.style.cssText = 'display:flex;gap:4px;align-items:center;margin-top:4px;font-size:0.85em;';
+    modeRow.className = 'control-row';
     const modeSel = document.createElement('select');
-    modeSel.style.cssText = 'flex:1;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.9em;cursor:pointer;';
+    modeSel.className = 'control-input';
+    modeSel.setAttribute('aria-label', 'Demodulator mode');
     modeSel.title = 'Demodulator for live audio and recordings';
     for (const [val, label] of [['auto', 'Auto'], ['fm', 'FM'], ['am', 'AM'],
                                 ['usb', 'USB'], ['lsb', 'LSB'], ['cw', 'CW']]) {
@@ -493,7 +509,7 @@ function ensureDongleCard(d) {
         modeSel.appendChild(o);
     }
     const modeHint = document.createElement('span');
-    modeHint.style.cssText = 'flex:0 0 auto;color:#888;font-size:0.9em;';
+    modeHint.className = 'mode-hint';
     modeRow.appendChild(modeSel); modeRow.appendChild(modeHint);
     const sn_mode = d.id;
     modeSel.addEventListener('change', () => {
@@ -514,39 +530,43 @@ function ensureDongleCard(d) {
     // button doubles as Stop while a scan runs; the status line
     // below shows live progress from dongles.json.
     const scanRow = document.createElement('div');
-    scanRow.style.cssText = 'display:flex;gap:4px;align-items:center;margin-top:6px;';
+    scanRow.className = 'control-row';
     const mkScanInput = () => {
         const i = document.createElement('input');
         i.type = 'number'; i.step = 'any'; i.min = '24'; i.max = '1766';
-        i.style.cssText = 'flex:1;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.85em;';
+        i.className = 'control-input';
         i.addEventListener('input', () => { i._typedAt = Date.now(); });
         i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doScanToggle(); } });
         return i;
     };
     const scanFrom = mkScanInput(); scanFrom.title = 'scan start (MHz)';
+    scanFrom.setAttribute('aria-label', 'Scan start frequency in MHz');
     const scanTo = mkScanInput(); scanTo.title = 'scan end (MHz)';
+    scanTo.setAttribute('aria-label', 'Scan end frequency in MHz');
     const scanArrow = document.createElement('span');
     scanArrow.textContent = '\u2192';
-    scanArrow.style.cssText = 'color:#888;flex:0 0 auto;';
+    scanArrow.className = 'control-arrow';
     const scanBtn = document.createElement('button');
     scanBtn.textContent = '\uD83D\uDD0D Scan';
     scanBtn.title = 'Sweep this dongle and stop on the next strong signal';
-    scanBtn.style.cssText = 'flex:0 0 auto;padding:2px 8px;background:#53d769;color:#1a1a2e;border:none;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    scanBtn.className = 'btn btn-primary btn-compact';
+    scanBtn.type = 'button';
     scanRow.appendChild(scanFrom); scanRow.appendChild(scanArrow); scanRow.appendChild(scanTo); scanRow.appendChild(scanBtn);
     const scanRow2 = document.createElement('div');
-    scanRow2.style.cssText = 'display:flex;gap:4px;align-items:center;margin-top:4px;font-size:0.8em;';
+    scanRow2.className = 'control-row';
     const scanStep = document.createElement('input');
     scanStep.type = 'text'; scanStep.inputMode = 'decimal';
     scanStep.placeholder = '200';
     scanStep.title = 'step width in kHz (20-400)';
-    scanStep.style.cssText = 'flex:0 0 40px;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.9em;text-align:center;';
+    scanStep.className = 'control-input scan-step';
+    scanStep.setAttribute('aria-label', 'Scan step in kHz');
     scanStep.addEventListener('input', () => { scanStep._typedAt = Date.now(); });
     scanStep.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doScanToggle(); } });
     const scanStepLbl = document.createElement('span');
     scanStepLbl.textContent = 'kHz step';
-    scanStepLbl.style.cssText = 'color:#888;flex:0 0 auto;';
+    scanStepLbl.className = 'control-label';
     const scanTxt = document.createElement('span');
-    scanTxt.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#a8b8d8;';
+    scanTxt.className = 'control-status';
     scanRow2.appendChild(scanStep); scanRow2.appendChild(scanStepLbl); scanRow2.appendChild(scanTxt);
     const sn_scan = d.id;
     const doScanToggle = () => {
@@ -619,7 +639,8 @@ function ensureDongleCard(d) {
     const peakBtn = document.createElement('button');
     peakBtn.textContent = '🎯 Peak';
     peakBtn.title = 'Tune this dongle to the strongest signal in the current waterfall view';
-    peakBtn.style.cssText = 'flex:0 0 auto;padding:2px 8px;background:#0f3460;color:#f39c12;border:1px solid #f39c12;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    peakBtn.className = 'btn btn-warning btn-compact';
+    peakBtn.type = 'button';
     peakBtn.onclick = () => {
         const b = wfBlocks[sn_t];
         if (!b || b.centerMHz === null || !b.dbLatest || !b.dbLatest.db) {
@@ -641,7 +662,7 @@ function ensureDongleCard(d) {
     tuneRow.appendChild(peakBtn);
     // discoverability hint for the waterfall's own tuning gestures
     const tuneHint = document.createElement('div');
-    tuneHint.style.cssText = 'font-size:0.7em;color:#666;margin-top:3px;';
+    tuneHint.className = 'control-hint';
     tuneHint.textContent = '💡 click the waterfall to tune there · drag across a signal to set frequency + recorded band';
     // Direct sampling checkbox (manual section): bypasses the
     // R820T tuner (rtl_tcp cmd 0x09, Q-ADC) so the dongle receives
@@ -650,11 +671,11 @@ function ensureDongleCard(d) {
     // aliases into it). Shown in Manual mode only; the checkbox
     // state mirrors d.direct_sample from dongles.json
     const dsRow = document.createElement('label');
-    dsRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+    dsRow.className = 'check-row warning-check';
+    dsRow.hidden = true;
     dsRow.title = 'Direct sampling (Q-ADC): the tuner is bypassed and the RTL2832U samples the antenna directly — receive HF below the R820T\'s 24 MHz floor. Tune range becomes 0.5-1766 MHz (below 24 MHz direct, above via the tuner); at 2.4 Msps the waterfall shows 0-2.4 MHz and higher HF aliases into it (mod 2.4 MHz)';
     const dsBox = document.createElement('input');
     dsBox.type = 'checkbox';
-    dsBox.style.cssText = 'accent-color:#f39c12;margin-right:6px;';
     const dsTxt = document.createElement('span');
     dsTxt.textContent = '⚡ Direct sampling (HF below 24 MHz)';
     dsRow.appendChild(dsBox); dsRow.appendChild(dsTxt);
@@ -679,11 +700,11 @@ function ensureDongleCard(d) {
     // host). State mirrors d.bias_tee from dongles.json; the row
     // only shows for dongles that support it (d.bias_tee_supported)
     const biasRow = document.createElement('label');
-    biasRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+    biasRow.className = 'check-row warning-check';
+    biasRow.hidden = true;
     biasRow.title = 'Bias tee (RTL-SDR Blog V4/V4L): puts 4.5 V (max 180 mA) on the antenna connector to power an LNA or active antenna. WARNING: do not enable with a DC-short antenna — it can be damaged. A red LED by the SMA port lights when active';
     const biasBox = document.createElement('input');
     biasBox.type = 'checkbox';
-    biasBox.style.cssText = 'accent-color:#f39c12;margin-right:6px;';
     const biasTxt = document.createElement('span');
     biasTxt.textContent = '🔋 Bias tee (power antenna/LNA)';
     biasRow.appendChild(biasBox); biasRow.appendChild(biasTxt);
@@ -721,9 +742,10 @@ function ensureDongleCard(d) {
     // pins it (with the Listen button) to the card bottom, against
     // the divider that separates this dongle from the next.
     const info = document.createElement('div');
-    info.style.cssText = 'margin-top:auto;font-size:0.75em;color:#888;background:rgba(15,52,96,0.5);border:1px solid #0f3460;border-radius:3px;padding:3px 5px;line-height:1.5;';
+    info.className = 'dongle-info';
     const listenBtn = document.createElement('button');
-    listenBtn.style.cssText = 'width:100%;margin-top:5px;padding:4px 10px;background:#0f3460;color:#53d769;border:1px solid #53d769;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.9em;';
+    listenBtn.className = 'btn btn-secondary btn-block btn-listen';
+    listenBtn.type = 'button';
     listenBtn.textContent = '🔊 Listen';
     const sn_card = d.id;
     listenBtn.onclick = () => toggleLiveAudio(sn_card);
@@ -745,7 +767,8 @@ function ensureDongleCard(d) {
     const secScan = mkSec('Frequency scan');
     card.appendChild(secScan); card.appendChild(scanRow); card.appendChild(scanRow2);
     const removeBtn = document.createElement('button');
-    removeBtn.style.cssText = 'width:100%;margin-top:4px;padding:3px 10px;background:rgba(231,76,60,0.15);color:#e07890;border:1px solid #e07890;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    removeBtn.className = 'btn btn-danger btn-block';
+    removeBtn.type = 'button';
     removeBtn.textContent = '\u2715 Remove dongle';
     removeBtn.title = 'Unregister this rtl_tcp dongle from the receiver';
     removeBtn.onclick = () => removeDongle(d.id);
@@ -755,7 +778,8 @@ function ensureDongleCard(d) {
     // "Satellites" returns it to auto tracking. One select
     // instead of four full-width buttons.
     const roleSel = document.createElement('select');
-    roleSel.style.cssText = 'width:100%;margin-top:4px;background:#0f3460;color:#4da6ff;border:1px solid #4da6ff;border-radius:3px;padding:3px 6px;font-family:monospace;font-size:0.85em;cursor:pointer;';
+    roleSel.className = 'control-select';
+    roleSel.setAttribute('aria-label', 'Dongle role');
     roleSel.title = 'What this dongle listens for';
     const ROLE_OPTS = [
         ['sat_meteor', '🛰 Satellites — Meteor tracking'],
@@ -850,11 +874,11 @@ function ensureDongleCard(d) {
     // The checkbox state itself mirrors d.auto_sat from
     // dongles.json
     const autoSatRow = document.createElement('label');
-    autoSatRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+    autoSatRow.className = 'check-row';
+    autoSatRow.hidden = true;
     autoSatRow.title = 'Join satellite passes automatically: while this dongle listens in a dedicated role (AIS/ADS-B/...), it leaves that role when a pass starts and returns to it after set — no effect while it tracks the satellites';
     const autoSatBox = document.createElement('input');
     autoSatBox.type = 'checkbox';
-    autoSatBox.style.cssText = 'accent-color:#53d769;margin-right:6px;';
     const autoSatTxt = document.createElement('span');
     autoSatTxt.textContent = '🛰 Auto-join satellite passes';
     autoSatRow.appendChild(autoSatBox); autoSatRow.appendChild(autoSatTxt);
@@ -880,11 +904,11 @@ function ensureDongleCard(d) {
     // thread restarts with the new tune. The checkbox state
     // itself mirrors d.aprs_iss from dongles.json
     const aprsIssRow = document.createElement('label');
-    aprsIssRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+    aprsIssRow.className = 'check-row';
+    aprsIssRow.hidden = true;
     aprsIssRow.title = 'While this dongle listens for APRS: tune to the ISS (Zarya) digipeater on 145.825 MHz instead of the 144.800 MHz simplex channel — frames relayed through the ISS show up during passes';
     const aprsIssBox = document.createElement('input');
     aprsIssBox.type = 'checkbox';
-    aprsIssBox.style.cssText = 'accent-color:#53d769;margin-right:6px;';
     const aprsIssTxt = document.createElement('span');
     aprsIssTxt.textContent = '🛰 ISS digipeater (145.825 MHz)';
     aprsIssRow.appendChild(aprsIssBox); aprsIssRow.appendChild(aprsIssTxt);
@@ -894,11 +918,11 @@ function ensureDongleCard(d) {
     // exclusive with the ISS checkbox (server-side the flags
     // clear each other; both boxes mirror dongles.json)
     const aprsLasarRow = document.createElement('label');
-    aprsLasarRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+    aprsLasarRow.className = 'check-row';
+    aprsLasarRow.hidden = true;
     aprsLasarRow.title = 'While this dongle listens for APRS: tune to the LASARsat digipeater on 436.925 MHz instead — GFSK 9600 (not Bell 202), frames relayed through the Czech LASARsat CubeSat show up during passes';
     const aprsLasarBox = document.createElement('input');
     aprsLasarBox.type = 'checkbox';
-    aprsLasarBox.style.cssText = 'accent-color:#53d769;margin-right:6px;';
     const aprsLasarTxt = document.createElement('span');
     aprsLasarTxt.textContent = '🛰 LASARsat digipeater (436.925 MHz, GFSK 9k6)';
     aprsLasarRow.appendChild(aprsLasarBox); aprsLasarRow.appendChild(aprsLasarTxt);
@@ -936,7 +960,8 @@ function ensureDongleCard(d) {
     // two dongles recording at once can overload the dongle host's
     // shared USB bus. The dongle stays registered; Play restarts it.
     const pauseBtn = document.createElement('button');
-    pauseBtn.style.cssText = 'width:100%;margin-top:4px;padding:3px 10px;background:#0f3460;color:#4da6ff;border:1px solid #4da6ff;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    pauseBtn.className = 'btn btn-secondary btn-block btn-pause';
+    pauseBtn.type = 'button';
     pauseBtn.title = 'Temporarily stop this dongle\'s capture — frees the dongle host\'s USB bandwidth (two dongles recording at once overload it). Play restarts the capture.';
     pauseBtn.onclick = () => {
         const on = !(c.lastD && c.lastD.paused);
@@ -957,7 +982,8 @@ function ensureDongleCard(d) {
     // The state mirrors d.gain_auto from dongles.json (the click
     // flips it server-side; the poll confirms it back).
     const gainBtn = document.createElement('button');
-    gainBtn.style.cssText = 'width:100%;margin-top:4px;padding:3px 10px;background:#0f3460;color:#4da6ff;border:1px solid #4da6ff;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+    gainBtn.className = 'btn btn-secondary btn-block';
+    gainBtn.type = 'button';
     gainBtn.title = 'Toggle the tuner gain between AGC (automatic) and the calibrated fixed gain';
     gainBtn.textContent = '📶 Gain: fixed (calibrated)';   // replaced by the poll once dongles.json arrives
     gainBtn.onclick = () => {
@@ -984,7 +1010,7 @@ function ensureDongleCard(d) {
 
 function drawCardTimeline(c) {
     const ctx = c.tlCtx, w = 250, h = 46;
-    ctx.fillStyle = '#000';
+    ctx.fillStyle = '#02060c';
     ctx.fillRect(0, 0, w, h);
     if (c.hist.length < 2) return;
     const maxVal = Math.max(...c.hist, 10);
@@ -996,14 +1022,14 @@ function drawCardTimeline(c) {
     }
     ctx.lineTo((c.hist.length - 1) * step, h);
     ctx.closePath();
-    ctx.fillStyle = 'rgba(83, 215, 105, 0.2)';
+    ctx.fillStyle = 'rgba(94, 234, 212, 0.14)';
     ctx.fill();
     ctx.beginPath();
     for (let i = 0; i < c.hist.length; i++) {
         const x = i * step, y = h - (c.hist[i] / maxVal) * h;
         if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#53d769';
+    ctx.strokeStyle = '#5eead4';
     ctx.lineWidth = 1;
     ctx.stroke();
 }
@@ -1012,7 +1038,11 @@ function updateDongleCard(d) {
     const c = ensureDongleCard(d);
     // role flips arrive through dongles.json (ais/orbcomm/
     // aprs/pocsag flags)
-    if (c.roleLast !== dongleRole(d)) applyDongleRole(c, d);
+    const roleView = dongleRole(d) + '|' + !!d.auto_sat + '|' + !!d.bias_tee_supported;
+    if (c.roleViewLast !== roleView) {
+        c.roleViewLast = roleView;
+        applyDongleRole(c, d);
+    }
     // ISS digipeater checkbox mirrors the server flag (the click
     // already flipped it locally; this only follows external
     // changes, e.g. a second browser tab)
@@ -1053,7 +1083,7 @@ function updateDongleCard(d) {
         if (c.hist.length > MAX_CARD_POINTS) c.hist.shift();
         drawCardTimeline(c);
     }
-    c.recLed.className = 'indicator ' + (d.recording ? 'green' : 'red');
+    c.recLed.className = 'indicator ' + (d.recording ? 'green' : (d.paused ? 'yellow' : ''));
     const rec = d.recording ? (d.wav || 'Recording…') : (d.paused ? '⏸ Paused' : 'Idle');
     if (c.recTxt._last !== rec) { c.recTxt._last = rec; c.recTxt.textContent = rec; }
     // Record button mirrors the manual flag (a running pass
@@ -1092,14 +1122,11 @@ function updateDongleCard(d) {
     } else if (c._manualZipWait && Date.now() > c._manualZipWait) {
         c._manualZipWait = 0;    // zip never appeared (build failed?)
     }
-    c.recBtn.style.background = recOn ? '#e74c3c' : 'rgba(231,76,60,0.15)';
-    c.recBtn.style.color = recOn ? '#1a1a2e' : '#e07890';
+    c.recBtn.classList.toggle('is-active', recOn);
     // Pause/Play button mirrors the paused flag (orange while paused)
     const pTxt = d.paused ? '▶ Play' : '⏸ Pause';
     if (c.pauseBtn._last !== pTxt) { c.pauseBtn._last = pTxt; c.pauseBtn.textContent = pTxt; }
-    c.pauseBtn.style.background = d.paused ? '#2a1a0f' : '#0f3460';
-    c.pauseBtn.style.color = d.paused ? '#f39c12' : '#4da6ff';
-    c.pauseBtn.style.borderColor = d.paused ? '#f39c12' : '#4da6ff';
+    c.pauseBtn.classList.toggle('is-paused', !!d.paused);
     // Manual tuner state: show the effective frequency, highlight
     // the input while this dongle overrides the shared frequency
     c.lastD = d;
@@ -1118,33 +1145,33 @@ function updateDongleCard(d) {
     // Identity: connection LED + the live tuned frequency —
     // orange while manually overridden, blue on the AIS channels
     c.idLed.className = 'indicator ' + (d.connected ? 'green' : 'red');
-    let fTxt = '—', fCol = '#888';
-    if (d.ais) { fTxt = '🚢 AIS 161.975 / 162.025 MHz'; fCol = '#4da6ff'; }
-    else if (d.orbcomm) { fTxt = '🛰 Orbcomm 137.0-138.0 MHz (center 137.5)'; fCol = '#b39ddb'; }
-    else if (d.aprs) { fTxt = '📡 APRS ' + (d.aprs_lasar ? '436.925 MHz (LASARsat)' : (d.aprs_iss ? '145.825 MHz (ISS)' : '144.800 MHz')); fCol = '#53d769'; }
-    else if (d.pocsag) { fTxt = '📟 POCSAG 466.0 MHz (±1.2 MHz)'; fCol = '#f39c12'; }
-    else if (d.adsb) { fTxt = '✈️ ADS-B 1090.0 MHz'; fCol = '#4da6ff'; }
-    else if (d.dab) { fTxt = '📻 DAB+ ' + (d.dab_channel || '5C') + ' ' + ((d.dab_freq_mhz || 178.352)).toFixed(3) + ' MHz'; fCol = '#4da6ff'; }
+    let fTxt = '—', fTone = 'muted';
+    if (d.ais) { fTxt = '🚢 AIS 161.975 / 162.025 MHz'; fTone = 'blue'; }
+    else if (d.orbcomm) { fTxt = '🛰 Orbcomm 137.0-138.0 MHz (center 137.5)'; fTone = 'violet'; }
+    else if (d.aprs) { fTxt = '📡 APRS ' + (d.aprs_lasar ? '436.925 MHz (LASARsat)' : (d.aprs_iss ? '145.825 MHz (ISS)' : '144.800 MHz')); fTone = 'green'; }
+    else if (d.pocsag) { fTxt = '📟 POCSAG 466.0 MHz (±1.2 MHz)'; fTone = 'amber'; }
+    else if (d.adsb) { fTxt = '✈️ ADS-B 1090.0 MHz'; fTone = 'blue'; }
+    else if (d.dab) { fTxt = '📻 DAB+ ' + (d.dab_channel || '5C') + ' ' + ((d.dab_freq_mhz || 178.352)).toFixed(3) + ' MHz'; fTone = 'blue'; }
     else if (eff !== null) {
         fTxt = eff.toFixed(4) + ' MHz' + (d.manual_frequency_mhz ? ' (manual)' : '');
-        fCol = d.manual_frequency_mhz ? '#f39c12' : '#53d769';
+        fTone = d.manual_frequency_mhz ? 'amber' : 'green';
     }
     if (c.freqLine._last !== fTxt) { c.freqLine._last = fTxt; c.freqLine.textContent = fTxt; }
-    c.freqLine.style.color = fCol;
+    c.freqLine.dataset.tone = fTone;
     // What this frequency is normally used for (band allocation)
     const bandHtml = d.ais
-        ? '🚢 AIS — Danube ship traffic · 161.975 / 162.025 MHz · <a href="/ais" style="color:#4da6ff;text-decoration:none;">→ full log</a> · <a href="/ais.json" target="_blank" rel="noopener" style="color:#4da6ff;text-decoration:none;">ais.json</a>'
+        ? '🚢 AIS — Danube ship traffic · 161.975 / 162.025 MHz · <a href="/ais">→ full log</a> · <a href="/ais.json" target="_blank" rel="noopener">ais.json</a>'
         : (d.orbcomm
-            ? '🛰 Orbcomm — satellite IoT downlink · 137.0-138.0 MHz · <a href="/orbcomm" style="color:#b39ddb;text-decoration:none;">→ full log</a> · <a href="/orbcomm.json" target="_blank" rel="noopener" style="color:#b39ddb;text-decoration:none;">orbcomm.json</a>'
+            ? '🛰 Orbcomm — satellite IoT downlink · 137.0-138.0 MHz · <a class="text-link-violet" href="/orbcomm">→ full log</a> · <a class="text-link-violet" href="/orbcomm.json" target="_blank" rel="noopener">orbcomm.json</a>'
             : (d.aprs
-            ? '📡 APRS — ' + (d.aprs_lasar ? 'LASARsat digipeater · 436.925 MHz · GFSK 9600' : (d.aprs_iss ? 'ISS (Zarya) digipeater · 145.825 MHz' : 'ham packet radio · 144.800 MHz')) + ' · <a href="/aprs" style="color:#53d769;text-decoration:none;">→ full log</a> · <a href="/aprs.json" target="_blank" rel="noopener" style="color:#53d769;text-decoration:none;">aprs.json</a>'
+            ? '📡 APRS — ' + (d.aprs_lasar ? 'LASARsat digipeater · 436.925 MHz · GFSK 9600' : (d.aprs_iss ? 'ISS (Zarya) digipeater · 145.825 MHz' : 'ham packet radio · 144.800 MHz')) + ' · <a class="text-link-green" href="/aprs">→ full log</a> · <a class="text-link-green" href="/aprs.json" target="_blank" rel="noopener">aprs.json</a>'
             : (eff !== null
             ? '📶 ' + bandLabel(bandFor(eff))
-              + (eff < 24 ? ' <span style="color:#f39c12;">· 🌊 HF shortwave</span>' : '')
+              + (eff < 24 ? ' <span class="hf-warning">· 🌊 HF shortwave</span>' : '')
               + (d.direct_sample && eff > 2.4
-                 ? ' <span style="color:#f39c12;">· ⚡ aliases to ' + ((eff % 2.4).toFixed(3)) + ' MHz in the 0–2.4 MHz waterfall</span>'
+                 ? ' <span class="hf-warning">· ⚡ aliases to ' + ((eff % 2.4).toFixed(3)) + ' MHz in the 0–2.4 MHz waterfall</span>'
                  : '')
-            : '📶 <span style="color:#666;">—</span>')));
+            : '📶 <span class="muted">—</span>')));
     if (c.bandTxt._last !== bandHtml) {
         c.bandTxt._last = bandHtml;
         c.bandTxt.innerHTML = bandHtml;
@@ -1153,7 +1180,7 @@ function updateDongleCard(d) {
             && Date.now() - (c.dinput._typedAt || 0) > 3000) {
         c.dinput.value = eff.toFixed(4);
     }
-    c.dinput.style.border = '1px solid ' + (d.manual_frequency_mhz ? '#f39c12' : '#53d769');
+    c.dinput.classList.toggle('is-manual', !!d.manual_frequency_mhz);
     if (document.activeElement !== c.bwInput
             && Date.now() - (c.bwInput._typedAt || 0) > 3000) {
         const want = d.manual_bw_khz !== null && d.manual_bw_khz !== undefined
@@ -1168,7 +1195,8 @@ function updateDongleCard(d) {
         const active = !!(sc && sc.active);
         const btnTxt = active ? '\u23F9 Stop' : '\uD83D\uDD0D Scan';
         if (c.scanBtn._last !== btnTxt) { c.scanBtn._last = btnTxt; c.scanBtn.textContent = btnTxt; }
-        c.scanBtn.style.background = active ? '#f39c12' : '#53d769';
+        c.scanBtn.classList.toggle('btn-warning', active);
+        c.scanBtn.classList.toggle('btn-primary', !active);
         if (eff !== null) {
             if (c.scanFrom.value === '' && Date.now() - (c.scanFrom._typedAt || 0) > 3000) c.scanFrom.value = eff.toFixed(3);
             if (c.scanTo.value === '' && Date.now() - (c.scanTo._typedAt || 0) > 3000) c.scanTo.value = (eff + 5).toFixed(3);
@@ -1199,12 +1227,12 @@ function updateDongleCard(d) {
             }
             const p1 = Math.max(0, wfKhzToPct(wfB, -selBwKhz));
             const p2 = Math.min(100, wfKhzToPct(wfB, selBwKhz));
-            wfB.selHl.style.display = 'block';
+            wfB.selHl.hidden = false;
             wfB.selHl.style.left = p1 + '%';
             wfB.selHl.style.width = Math.max(0, p2 - p1) + '%';
             wfB.selLbl.textContent = '\u00b1' + (Math.round(selBwKhz * 10) / 10) + ' kHz';
         } else {
-            wfB.selHl.style.display = 'none';
+            wfB.selHl.hidden = true;
         }
         // recording band (primary only) follows the zoom too
         if (wfB.recHl) {
@@ -1220,18 +1248,18 @@ function updateDongleCard(d) {
             const offKhz = (satTrackInfo.freqMHz - eff) * 1000;
             const spanHalf = wfSpanKhz(wfB) / 2, vOff = wfB.zoomOffKHz || 0;
             if (Math.abs(offKhz - vOff) <= spanHalf + 0.5) {
-                wfB.satLine.style.display = 'block';
+                wfB.satLine.hidden = false;
                 wfB.satLine.style.left = wfKhzToPct(wfB, offKhz) + '%';
                 // at center during a recording the green highlight
                 // label already names the satellite — skip ours
                 const showLbl = !(satRecHighlight && d.primary && Math.abs(offKhz) < 5);
-                wfB.satLineLbl.style.display = showLbl ? 'block' : 'none';
+                wfB.satLineLbl.hidden = !showLbl;
                 wfB.satLineLbl.textContent = (satTrackInfo.active ? '' : 'next: ') + satTrackInfo.name + ' \u00b7 ' + satTrackInfo.freqMHz + ' MHz';
             } else {
-                wfB.satLine.style.display = 'none';
+                wfB.satLine.hidden = true;
             }
         } else if (wfB.satLine) {
-            wfB.satLine.style.display = 'none';
+            wfB.satLine.hidden = true;
         }
         // Extra markers: every other SatNOGS downlink frequency of the
         // current satellite that falls inside this visible window —
@@ -1250,35 +1278,35 @@ function updateDongleCard(d) {
                     let m = wfB.satExtra[n];
                     if (!m) {
                         const line = document.createElement('div');
-                        line.style.cssText = 'display:none;position:absolute;top:0;bottom:0;width:0;border-left:1px dashed rgba(178,132,255,0.8);pointer-events:none;z-index:4;';
+                        line.className = 'wf-sat-extra';
+                        line.hidden = true;
                         const lbl = document.createElement('div');
-                        lbl.style.cssText = 'position:absolute;bottom:2px;left:0;transform:translateX(-50%);background:rgba(178,132,255,0.85);color:#1a1a2e;font-size:0.7em;padding:0 4px;border-radius:3px;white-space:nowrap;';
+                        lbl.className = 'wf-sat-extra-label';
                         line.appendChild(lbl);
                         wrapEl.appendChild(line);
                         m = wfB.satExtra[n] = { line, lbl };
                     }
-                    m.line.style.display = 'block';
+                    m.line.hidden = false;
                     m.line.style.left = wfKhzToPct(wfB, offKhz) + '%';
                     m.lbl.textContent = f.mhz.toFixed(4) + ' MHz';
                     m.line.title = (f.desc || 'SatNOGS downlink') + (f.alive ? '' : ' (inactive)') + ' · ' + f.mhz.toFixed(4) + ' MHz';
                     n++;
                 }
             }
-            for (let i = n; i < wfB.satExtra.length; i++) wfB.satExtra[i].line.style.display = 'none';
+            for (let i = n; i < wfB.satExtra.length; i++) wfB.satExtra[i].line.hidden = true;
         }
     }
     // Tuning infobox: this dongle's correction (value + source) and
     // the settings shared by all dongles — the manual override
     // state shows on the frequency line at the top of the card
     const cor = (d.correction_hz || 0) / 1000;
-    const infoHtml = `⚙ correction ${cor >= 0 ? '+' : ''}${cor.toFixed(1)} kHz <span style="color:#666">(${d.correction_src || 'n/a'})</span> · IF offset +60 kHz · gain auto`;
+    const infoHtml = `⚙ correction ${cor >= 0 ? '+' : ''}${cor.toFixed(1)} kHz <span class="muted">(${escHtml(d.correction_src || 'n/a')})</span> · IF offset +60 kHz · ${d.gain_auto ? 'gain AGC' : 'gain fixed'}`;
     if (c.info._last !== infoHtml) {
         c.info._last = infoHtml;
         c.info.innerHTML = infoHtml;
     }
     const listenTxt = (liveAudioOn === d.id) ? '⏹ Stop Listening' : '🔊 Listen';
     if (c.listenBtn._last !== listenTxt) { c.listenBtn._last = listenTxt; c.listenBtn.textContent = listenTxt; }
-    c.listenBtn.style.background = (liveAudioOn === d.id) ? '#53d769' : '#0f3460';
-    c.listenBtn.style.color = (liveAudioOn === d.id) ? '#1a1a2e' : '#53d769';
+    c.listenBtn.classList.toggle('is-listening', liveAudioOn === d.id);
 }
 

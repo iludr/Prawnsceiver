@@ -3,180 +3,295 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NOAAh's CrabArk — Shell</title>
+    <meta name="theme-color" content="#080d18">
+    <meta name="color-scheme" content="dark">
+    <meta name="description" content="Live SDR receiver, satellite pass tracking, spectrum waterfall, and decoded signal telemetry from NOAAh's CrabArk.">
+    <title>Prawnsceiver — NOAAh's CrabArk</title>
     <link rel="stylesheet" href="/dashboard.css">
 </head>
-<body>
-    <div id="header">
+<body class="dashboard-page">
+    <a class="skip-link" href="#main-content">Skip to dashboard</a>
+    <header id="header" class="app-header">
         <div class="head-left">
-            <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver" style="cursor:zoom-in;">
+            <img class="logo" src="/prawnceiver.jpg" alt="Prawnsceiver station logo" title="View full-size logo">
+            <div class="brand-copy">
+                <div class="eyebrow">Prawnsceiver / Ground station</div>
+                <h1>NOAAh's CrabArk</h1>
+                <div class="info">
+                    <span>RTL-SDR Blog V4L</span>
+                    <span>Regensburg 49.013°N 12.099°E</span>
+                    <span>Auto pass tracking</span>
+                </div>
+            </div>
+        </div>
+        <div class="header-telemetry">
+            <div class="crab-counter" title="Successfully decoded satellite images">
+                <span>Crabs caught</span>
+                <strong id="crab-count">0</strong>
+            </div>
+            <div id="freq-display" class="band-picker">
+                <label for="band-jump">Receiver band</label>
+                <select id="band-jump" class="band-select" aria-label="Jump to a band or typical use case"></select>
+                <div id="power-status" class="power-status" hidden></div>
+            </div>
+        </div>
+    </header>
+
+    <section id="add-dongle-box" class="add-dongle-panel" aria-labelledby="add-dongle-title">
+        <div class="tool-heading">
             <div>
-                <h1>🛰️ NOAAh's CrabArk — Shell</h1>
-                <div style="font-size:0.85em;color:#888;">🦀 Crabs caught: <span id="crab-count">0</span></div>
-                <div class="info">RTL-SDR Blog V4L | Regensburg 49.013°N 12.099°E | Auto Pass Tracking</div>
+                <div class="eyebrow">Receiver inventory</div>
+                <h2 id="add-dongle-title">Add an SDR dongle</h2>
             </div>
+            <span class="tool-hint">TCP · USB · prawntenna</span>
         </div>
-        <div id="add-dongle-box" style="text-align:right;">
-            <div style="font-size:0.75em;color:#888;">Add dongle</div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end;">
-                <select id="add-dongle-mode" class="band-select" aria-label="Dongle connection type">
-                    <option value="tcp">📡 TCP (rtl_tcp)</option>
-                    <option value="usb">🔌 USB (local)</option>
-                    <option value="prawntenna">🛰 prawntenna host</option>
+        <form id="add-dongle-form" class="add-dongle-form">
+            <div class="field field-mode">
+                <label for="add-dongle-mode">Connection</label>
+                <select id="add-dongle-mode" class="band-select">
+                    <option value="tcp">TCP / rtl_tcp</option>
+                    <option value="usb">USB / local</option>
+                    <option value="prawntenna">prawntenna host</option>
                 </select>
-                <input id="add-dongle-host" type="text" placeholder="192.168.3.146" class="num-input" style="width:110px;" title="rtl_tcp server IP / hostname — in prawntenna mode: the prawntenna host IP (manager API on :8080)">
-                <input id="add-dongle-port" type="number" placeholder="1234" min="1" max="65535" class="num-input" style="width:64px;" title="rtl_tcp port">
-                <select id="add-dongle-usb" class="band-select" style="display:none;max-width:230px;" title="USB dongles on the receiver host (rtl_sdr device index)">
-                    <option value="">…</option>
+            </div>
+            <div id="add-dongle-host-field" class="field field-host">
+                <label for="add-dongle-host">Host</label>
+                <input id="add-dongle-host" type="text" placeholder="192.168.3.146" autocomplete="off" title="rtl_tcp server IP or hostname; in prawntenna mode, the manager host">
+            </div>
+            <div id="add-dongle-port-field" class="field field-port">
+                <label for="add-dongle-port">Port</label>
+                <input id="add-dongle-port" type="number" placeholder="1234" min="1" max="65535" title="rtl_tcp port">
+            </div>
+            <div id="add-dongle-usb-field" class="field field-usb" hidden>
+                <label for="add-dongle-usb">USB device</label>
+                <select id="add-dongle-usb" title="USB dongles on the receiver host">
+                    <option value="">Select a device…</option>
                 </select>
-                <button id="add-dongle-refresh" class="btn-solid" style="display:none;" title="Re-check the USB dongles / list the prawntenna host's dongles">🔄</button>
-                <button id="add-dongle-btn" class="btn-solid">➕ Add</button>
             </div>
-            <div id="add-dongle-prawntenna-list" style="display:none;margin-top:6px;max-height:180px;overflow-y:auto;font-size:0.8em;text-align:left;"></div>
-        </div>
-        <div id="freq-display" style="text-align:right;font-size:1em;">
-            <select id="band-jump" class="band-select" aria-label="Jump to a band / typical use case"></select>
-            <div id="power-status" style="font-size:0.85em;color:#888;margin-top:4px;display:none;"></div>
-        </div>
-    </div>
-    <div id="pass-banner" class="pass-idle">Checking pass schedule...</div>
-    <div id="conn-banner">Connection to the receiver lost — retrying…</div>
-    <div id="track-section" style="display:none;padding:12px 15px 0 15px;">
-        <div class="section-title">🧭 Live Pass — <span id="track-sat"></span></div>
-        <div style="display:flex;gap:15px;flex-wrap:wrap;align-items:flex-start;">
-            <div style="flex:0 1 440px;max-width:440px;">
-                <canvas id="track-canvas" width="440" height="440" style="width:100%;max-width:440px;background:#000;border:1px solid #0f3460;border-radius:4px;"></canvas>
-                <div style="font-size:0.85em;color:#888;margin-top:3px;">Polar view: center = zenith (90°), outer ring = horizon (0°). North is up.</div>
+            <div class="form-actions">
+                <button id="add-dongle-refresh" type="button" class="btn btn-secondary btn-icon" title="Re-check USB dongles or query the prawntenna host" aria-label="Refresh dongle list" hidden>↻</button>
+                <button id="add-dongle-btn" type="submit" class="btn btn-primary">Add dongle</button>
             </div>
-            <div id="satnogs-info" style="flex:0 1 360px;min-width:280px;max-width:360px;"></div>
-            <div id="liveimg-panel" style="flex:1 1 340px;min-width:280px;">
-                <div style="font-size:1em;color:#a8b8d8;margin-bottom:4px;">🖼️ Live Image — <span id="liveimg-mode" style="color:#53d769;">—</span></div>
-                <div style="position:relative;background:#000;border:1px solid #0f3460;border-radius:4px;overflow:hidden;">
-                    <canvas id="liveimg-canvas" width="909" height="900" style="width:100%;display:block;image-rendering:pixelated;"></canvas>
-                    <div id="liveimg-status" style="position:absolute;top:4px;left:6px;font-size:0.85em;color:#53d769;background:rgba(0,0,0,0.6);padding:1px 6px;border-radius:3px;white-space:nowrap;">—</div>
+        </form>
+        <div id="add-dongle-prawntenna-list" class="discovery-list" aria-live="polite" hidden></div>
+    </section>
+
+    <div id="pass-banner" class="status-banner pass-idle" role="status" aria-live="polite">Checking pass schedule…</div>
+    <div id="conn-banner" class="connection-banner" role="alert" hidden>Connection to the receiver lost — retrying…</div>
+
+    <main id="main-content" class="dashboard-main">
+        <section id="track-section" class="dashboard-card track-card" aria-labelledby="track-title" hidden>
+            <div class="section-heading">
+                <div>
+                    <div class="eyebrow">Live optics</div>
+                    <h2 id="track-title">Satellite pass <span id="track-sat"></span></h2>
                 </div>
-                <div style="font-size:0.85em;color:#888;margin-top:3px;">Decoded live from the FM demod audio. Robot 36 image builds line by line.</div>
+                <span class="live-badge">Live</span>
             </div>
-        </div>
-    </div>
-    <div id="waterfall-section">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-            <h2 style="margin-bottom:0;">Live Waterfall — <span id="wf-freq">137.620 MHz</span> ± <span id="wf-spankhz">1200</span> kHz</h2>
-            <button id="wf-overlay-btn" class="btn-outline" title="Show band allocations and signal markers on the waterfall">🧭 Bands</button>
-        </div>
-        <div id="wf-list"></div>
-        <audio id="live-audio" preload="none" style="display:none;"></audio>
-    </div>
-    <div id="container">
-        <div id="main-panel">
-            <div class="section-title" id="ais-title" style="display:none;">🚢 Danube Traffic (AIS) <a href="/ais" style="font-size:0.8em;color:#4da6ff;text-decoration:none;">→ full log</a></div>
-            <div id="ais-section" style="display:none;">
-                <div class="ais-stats" id="ais-stats"></div>
-                <div id="ais-list"></div>
-                <details id="ais-nmea-wrap" style="margin-top:6px;">
-                    <summary style="color:#888;cursor:pointer;font-size:0.85em;">raw NMEA feed</summary>
-                    <pre id="ais-nmea" style="font-size:0.8em;color:#a8b8d8;margin:4px 0 0;white-space:pre-wrap;"></pre>
-                </details>
-            </div>
-            <div class="section-title" id="orbcomm-title" style="display:none;margin-top:14px;">🛰 Orbcomm Satellite Downlink <a href="/orbcomm" style="font-size:0.8em;color:#b39ddb;text-decoration:none;">→ full log</a></div>
-            <div id="orbcomm-section" style="display:none;">
-                <div class="ais-stats" id="orbcomm-stats"></div>
-                <div id="orbcomm-channels"></div>
-                <details id="orbcomm-packets-wrap" style="margin-top:6px;">
-                    <summary style="color:#888;cursor:pointer;font-size:0.85em;">recent decoded packets</summary>
-                    <pre id="orbcomm-packets" style="font-size:0.8em;color:#a8b8d8;margin:4px 0 0;white-space:pre-wrap;"></pre>
-                </details>
-            </div>
-            <div class="section-title" id="aprs-title" style="display:none;margin-top:14px;">📡 APRS Ham Packet Radio <a href="/aprs" style="font-size:0.8em;color:#53d769;text-decoration:none;">→ full log</a></div>
-            <div id="aprs-section" style="display:none;">
-                <div class="ais-stats" id="aprs-stats"></div>
-                <div id="aprs-stations"></div>
-                <details id="aprs-packets-wrap" style="margin-top:6px;">
-                    <summary style="color:#888;cursor:pointer;font-size:0.85em;">recent decoded frames</summary>
-                    <pre id="aprs-packets" style="font-size:0.8em;color:#a8b8d8;margin:4px 0 0;white-space:pre-wrap;"></pre>
-                </details>
-            </div>
-            <div class="section-title" style="margin-top:14px;">📅 Upcoming Passes (24h)</div>
-            <div id="passes-list">Loading pass predictions...</div>
-        </div>
-        <div id="status-panel">
-            <div class="section-title panel-head" style="margin-bottom:8px;">
-                System Status
-                <button id="status-panel-toggle" class="panel-toggle" aria-label="Toggle system status panel">▾</button>
-            </div>
-            <div id="status-items">
-            <div class="status-item">
-                <div class="status-label">FM Radio Test (manual tune)</div>
-                <div class="status-value" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                    <input id="tune-freq" type="number" step="0.025" min="24" max="1766" value="89.7" class="num-input"> MHz
-                    <button id="tune-manual-btn" class="btn-solid">📻 Tune</button>
-                    <button id="tune-auto-btn" class="btn-outline">🛰 Auto</button>
-                </div>
-                <div style="font-size:0.75em;color:#888;margin-top:3px;">Parks the dongle on any frequency and pauses satellite tracking. Then use ▶ Listen Live to hear it (e.g. 89.7 = FM radio).</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">Pass Data (TLE)</div>
-                <div class="status-value" style="display:flex;gap:6px;align-items:center;">
-                    <span id="tle-age" style="color:#888;font-size:0.85em;flex:1;">TLE age —</span>
-                    <button id="tle-sync-btn" class="btn-outline">🔄 Sync now</button>
-                </div>
-                <div id="tle-sync-bar" style="display:none;margin-top:4px;">
-                    <div style="display:flex;justify-content:space-between;font-size:0.75em;color:#888;">
-                        <span id="tle-sync-label">Sync starting…</span>
-                        <span id="tle-sync-count"></span>
+            <div class="track-grid">
+                <figure class="polar-panel">
+                    <canvas id="track-canvas" width="440" height="440" aria-label="Polar satellite pass track">Polar satellite pass track</canvas>
+                    <figcaption>Zenith at center · horizon at outer ring · north up</figcaption>
+                </figure>
+                <div id="satnogs-info" class="satnogs-info"></div>
+                <div id="liveimg-panel" class="liveimg-panel" hidden>
+                    <div class="panel-label">Live image <span id="liveimg-mode">—</span></div>
+                    <div class="liveimg-frame">
+                        <canvas id="liveimg-canvas" width="909" height="900" aria-label="Live decoded satellite image">Live decoded satellite image</canvas>
+                        <div id="liveimg-status" class="liveimg-status">—</div>
                     </div>
-                    <div class="signal-bar"><div class="signal-fill" id="tle-sync-fill" style="width:0%;"></div></div>
-                </div>
-                <div style="font-size:0.75em;color:#888;margin-top:3px;">Startup uses cached TLEs (no network wait). Sync fetches fresh elements and re-predicts passes.</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">Automatic Recordings</div>
-                <div class="status-value" style="display:flex;gap:6px;align-items:center;">
-                    <span id="rec-pause-state" style="flex:1;font-size:0.85em;color:#888;">—</span>
-                    <button id="rec-pause-btn" class="btn-outline" data-paused="0">⏸ Pause</button>
-                </div>
-                <div style="font-size:0.75em;color:#888;margin-top:3px;">While paused, passes are still tracked (waterfall, Doppler, live audio) but no WAV/IQ files are written. The ⏺ Record button on a dongle card captures raw baseband IQ manually either way (downloaded as an analysis zip when stopped).</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">Recordings</div>
-                <div class="status-value" id="rec-count">0</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">Station Database</div>
-                <div class="status-value" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
-                    <a href="/backup" class="btn-outline" style="text-decoration:none;color:inherit;" download>💾 Download backup</a>
-                    <label class="btn-outline" style="cursor:pointer;">📂 Restore backup
-                        <input type="file" accept=".zip" style="display:none;" id="restore-file">
-                    </label>
-                    <span id="restore-status" style="font-size:0.85em;color:#888;flex-basis:100%;"></span>
-                </div>
-                <div style="font-size:0.75em;color:#888;margin-top:3px;">The backup contains the station database and all recordings with their decode products. Restore replaces the current state (kept as .pre-restore copies) and is refused during a pass.</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">Uptime</div>
-                <div class="status-value" id="uptime">—</div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">SDR Dongles (rtl_tcp)</div>
-                <div class="status-value" id="dongle-status" style="font-size:0.8em;">—</div>
-                <div style="font-size:0.75em;color:#888;margin-top:3px;">TCP dongles are rtl_tcp servers (IP + port) on the machine the dongle is plugged into; USB dongles are read directly with rtl_sdr on the receiver host. Add either from the header.</div>
-                <div style="font-size:0.85em;margin-top:4px;"><a href="/console" target="_blank" style="color:#53d769;">Full debug console →</a></div>
-            </div>
-            <div class="status-item">
-                <div class="status-label">Satellite Frequencies</div>
-                <div class="status-value" style="font-size:0.85em;">
-                    Meteor-M 2-3 (LRPT): 137.900 MHz<br>
-                    Meteor-M 2-4 (LRPT): 137.900 MHz<br>
-                    ISS (SSTV Robot 36): 437.550 MHz
+                    <p class="panel-help">Decoded from FM audio. Robot 36 images build line by line.</p>
                 </div>
             </div>
+        </section>
+
+        <section id="waterfall-section" class="dashboard-card waterfall-section" aria-labelledby="waterfall-title">
+            <div class="section-heading waterfall-heading">
+                <div>
+                    <div class="eyebrow">RF spectrum</div>
+                    <h2 id="waterfall-title">Live waterfall</h2>
+                </div>
+                <div class="waterfall-actions">
+                    <div class="frequency-readout" aria-label="Waterfall frequency and span">
+                        <strong id="wf-freq">—</strong>
+                        <span>± <span id="wf-spankhz">—</span> kHz</span>
+                    </div>
+                    <button id="wf-overlay-btn" type="button" class="btn btn-secondary" aria-pressed="false" title="Show band allocations and signal markers on the waterfall">Band overlays</button>
+                </div>
             </div>
+            <div id="wf-empty" class="empty-state">
+                <strong>No dongles connected</strong>
+                <span>Add a TCP or USB receiver above to start the live spectrum.</span>
+            </div>
+            <div id="wf-list" class="wf-list"></div>
+            <audio id="live-audio" preload="none" hidden></audio>
+        </section>
+
+        <div id="container" class="content-grid">
+            <div id="main-panel" class="main-panel">
+                <section id="ais-panel" class="dashboard-card telemetry-card" aria-labelledby="ais-title" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <div class="eyebrow">Decoder telemetry</div>
+                            <h2 id="ais-title">Danube traffic / AIS</h2>
+                        </div>
+                        <a href="/ais" class="text-link">Full log →</a>
+                    </div>
+                    <div id="ais-section">
+                        <div class="ais-stats" id="ais-stats"></div>
+                        <div id="ais-list" class="telemetry-list"></div>
+                        <details id="ais-nmea-wrap" class="raw-data">
+                            <summary>Raw NMEA feed</summary>
+                            <pre id="ais-nmea"></pre>
+                        </details>
+                    </div>
+                </section>
+
+                <section id="orbcomm-panel" class="dashboard-card telemetry-card" aria-labelledby="orbcomm-title" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <div class="eyebrow">Decoder telemetry</div>
+                            <h2 id="orbcomm-title">Orbcomm satellite downlink</h2>
+                        </div>
+                        <a href="/orbcomm" class="text-link text-link-violet">Full log →</a>
+                    </div>
+                    <div id="orbcomm-section">
+                        <div class="ais-stats" id="orbcomm-stats"></div>
+                        <div id="orbcomm-channels" class="telemetry-list"></div>
+                        <details id="orbcomm-packets-wrap" class="raw-data">
+                            <summary>Recent decoded packets</summary>
+                            <pre id="orbcomm-packets"></pre>
+                        </details>
+                    </div>
+                </section>
+
+                <section id="aprs-panel" class="dashboard-card telemetry-card" aria-labelledby="aprs-title" hidden>
+                    <div class="section-heading">
+                        <div>
+                            <div class="eyebrow">Decoder telemetry</div>
+                            <h2 id="aprs-title">APRS packet radio</h2>
+                        </div>
+                        <a href="/aprs" class="text-link">Full log →</a>
+                    </div>
+                    <div id="aprs-section">
+                        <div class="ais-stats" id="aprs-stats"></div>
+                        <div id="aprs-stations" class="telemetry-list"></div>
+                        <details id="aprs-packets-wrap" class="raw-data">
+                            <summary>Recent decoded frames</summary>
+                            <pre id="aprs-packets"></pre>
+                        </details>
+                    </div>
+                </section>
+
+                <section class="dashboard-card passes-card" aria-labelledby="passes-title">
+                    <div class="section-heading">
+                        <div>
+                            <div class="eyebrow">Prediction window</div>
+                            <h2 id="passes-title">Upcoming passes</h2>
+                        </div>
+                        <span class="section-meta">Next 24 hours</span>
+                    </div>
+                    <div class="pass-list-head" aria-hidden="true">
+                        <span>Satellite</span>
+                        <span>Pass window</span>
+                        <span>Max el.</span>
+                        <span>Downlink</span>
+                        <span>Countdown</span>
+                    </div>
+                    <div id="passes-list" class="passes-list" aria-live="polite">
+                        <div class="empty-state">Loading pass predictions…</div>
+                    </div>
+                </section>
+            </div>
+
+            <aside id="status-panel" class="dashboard-card status-panel" aria-labelledby="status-title">
+                <div class="section-heading panel-head">
+                    <div>
+                        <div class="eyebrow">Receiver</div>
+                        <h2 id="status-title">System status</h2>
+                    </div>
+                    <button id="status-panel-toggle" type="button" class="panel-toggle" aria-label="Toggle system status panel" aria-controls="status-items" aria-expanded="true">▾</button>
+                </div>
+                <div id="status-items" class="status-items">
+                    <section class="status-item">
+                        <h3 class="status-label">Manual FM tune</h3>
+                        <div class="status-value tune-controls">
+                            <label class="sr-only" for="tune-freq">Manual frequency in MHz</label>
+                            <div class="input-suffix">
+                                <input id="tune-freq" type="number" step="0.025" min="24" max="1766" value="89.7" class="num-input">
+                                <span>MHz</span>
+                            </div>
+                            <button id="tune-manual-btn" type="button" class="btn btn-primary">Tune</button>
+                            <button id="tune-auto-btn" type="button" class="btn btn-secondary">Auto</button>
+                        </div>
+                        <p class="panel-help">Park the primary dongle on a frequency and pause satellite tracking. Use Listen on its card to play audio.</p>
+                    </section>
+                    <section class="status-item">
+                        <h3 class="status-label">Pass data / TLE</h3>
+                        <div class="status-value split-control">
+                            <span id="tle-age" class="muted">TLE age —</span>
+                            <button id="tle-sync-btn" type="button" class="btn btn-secondary">Sync now</button>
+                        </div>
+                        <div id="tle-sync-bar" class="sync-progress" hidden>
+                            <div class="sync-label">
+                                <span id="tle-sync-label">Sync starting…</span>
+                                <span id="tle-sync-count"></span>
+                            </div>
+                            <div class="signal-bar"><div class="signal-fill" id="tle-sync-fill"></div></div>
+                        </div>
+                        <p class="panel-help">Startup uses cached elements. Sync fetches fresh TLEs and recalculates passes.</p>
+                    </section>
+                    <section class="status-item">
+                        <h3 class="status-label">Automatic recordings</h3>
+                        <div class="status-value split-control">
+                            <span id="rec-pause-state" class="muted">—</span>
+                            <button id="rec-pause-btn" type="button" class="btn btn-secondary" data-paused="0">Pause</button>
+                        </div>
+                        <p class="panel-help">Passes remain tracked while paused, but no WAV or IQ files are written. Raw IQ can still be captured manually from a dongle card.</p>
+                    </section>
+                    <section class="status-item compact-stat">
+                        <h3 class="status-label">Recordings</h3>
+                        <div class="status-value stat-value" id="rec-count">0</div>
+                    </section>
+                    <section class="status-item">
+                        <h3 class="status-label">Station database</h3>
+                        <div class="status-value backup-actions">
+                            <a href="/backup" class="btn btn-secondary" download>Download backup</a>
+                            <button id="restore-btn" type="button" class="btn btn-secondary">Restore backup</button>
+                            <input type="file" accept=".zip" id="restore-file" hidden>
+                            <span id="restore-status" class="restore-status" aria-live="polite"></span>
+                        </div>
+                        <p class="panel-help">Restore replaces current state after keeping .pre-restore copies. It is refused during a pass.</p>
+                    </section>
+                    <section class="status-item compact-stat">
+                        <h3 class="status-label">Browser session</h3>
+                        <div class="status-value stat-value stat-value-small" id="uptime">—</div>
+                    </section>
+                    <section class="status-item">
+                        <h3 class="status-label">SDR dongles</h3>
+                        <div class="status-value dongle-status" id="dongle-status">—</div>
+                        <p class="panel-help">TCP dongles are rtl_tcp servers on their host. USB dongles are read directly on the receiver.</p>
+                        <a href="/console" target="_blank" rel="noopener" class="text-link debug-link">Open debug console →</a>
+                    </section>
+                    <section class="status-item">
+                        <h3 class="status-label">Satellite frequencies</h3>
+                        <dl class="frequency-list">
+                            <div><dt>Meteor-M 2-3 / LRPT</dt><dd>137.900 MHz</dd></div>
+                            <div><dt>Meteor-M 2-4 / LRPT</dt><dd>137.900 MHz</dd></div>
+                            <div><dt>ISS / SSTV Robot 36</dt><dd>437.550 MHz</dd></div>
+                        </dl>
+                    </section>
+                </div>
+            </aside>
         </div>
+    </main>
+
+    <div id="logo-lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Full-size image viewer" aria-hidden="true" hidden>
+        <button id="logo-lightbox-close" type="button" class="lightbox-close" aria-label="Close image viewer">×</button>
+        <img src="/prawnceiver_full.jpg" alt="Prawnsceiver full-size station logo">
     </div>
-    <div id="logo-lightbox" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;background:rgba(0,0,0,0.85);z-index:1000;align-items:center;justify-content:center;cursor:zoom-out;">
-        <img src="/prawnceiver_full.jpg" alt="Prawnsceiver (full size)" style="max-width:92vw;max-height:92vh;border-radius:8px;box-shadow:0 0 40px rgba(0,0,0,0.8);">
-    </div>
-    <div id="toast"></div>
+    <div id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
     <script src="/js/dashboard/core.js"></script>
     <script src="/js/dashboard/bands.js"></script>
     <script src="/js/dashboard/waterfall.js"></script>
@@ -184,6 +299,6 @@
     <script src="/js/dashboard/passes.js"></script>
     <script src="/js/dashboard/liveimg.js"></script>
     <script src="/js/dashboard/panels.js"></script>
-<script src="/nav.js"></script>
+    <script src="/nav.js"></script>
 </body>
 </html>

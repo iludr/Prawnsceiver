@@ -5,11 +5,14 @@
 // ---------- SatNOGS DB info card for the active pass ----------
 async function fetchSatnogsInfo(catnr, satName) {
     const el = document.getElementById('satnogs-info');
-    el.innerHTML = '<div class="sat-card" style="color:#888;">📡 loading satellite info…</div>';
+    const request = (fetchSatnogsInfo._request || 0) + 1;
+    fetchSatnogsInfo._request = request;
+    el.innerHTML = '<div class="sat-card muted">Loading satellite info…</div>';
     try {
         const res = await fetch('/satnogs.json?catnr=' + encodeURIComponent(catnr));
         const data = await res.json();
-        if (!data.info) { el.innerHTML = ''; satTxFreqs = []; return; }
+        if (request !== fetchSatnogsInfo._request) return;
+        if (!data.info) { el.replaceChildren(); satTxFreqs = []; return; }
         const s = data.info;
         // Downlink frequencies of this satellite, ascending — feeds
         // the card list below and the extra waterfall markers
@@ -22,8 +25,7 @@ async function fetchSatnogsInfo(catnr, satName) {
         let html = '<div class="sat-card">';
         html += '<div class="sat-card-head">';
         if (s.image) html += '<img src="' + escHtml(s.image)
-            + '" alt="satellite" title="View the full-size picture"'
-            + ' style="cursor:zoom-in" onerror="this.remove()">';
+            + '" alt="' + escHtml(satName) + '" title="View the full-size picture">';
         html += '<div><div class="sat-name">' + escHtml(satName) + '</div>';
         if (s.names) html += '<div class="sat-sub">' + escHtml(s.names) + '</div>';
         const subs = [];
@@ -42,7 +44,7 @@ async function fetchSatnogsInfo(catnr, satName) {
                 const dl = t.downlink_hz ? (t.downlink_hz / 1e6).toFixed(4) + ' MHz' : '';
                 html += '<div class="sat-tx-row"><span class="indicator ' + dot + '"></span>'
                       + escHtml(t.description || '?')
-                      + ' <span style="color:#888;">' + dl
+                      + ' <span class="sat-tx-meta">' + escHtml(dl)
                       + (t.mode ? ' · ' + escHtml(t.mode) : '') + '</span></div>';
             }
             html += '</div>';
@@ -51,10 +53,12 @@ async function fetchSatnogsInfo(catnr, satName) {
         el.innerHTML = html;
         // Satellite photo: click to view it full size
         const simg = el.querySelector('.sat-card-head img');
-        if (simg) simg.addEventListener('click',
-            () => openLogoLightbox(s.image));
+        if (simg) {
+            simg.addEventListener('click', () => openLogoLightbox(s.image));
+            simg.addEventListener('error', () => simg.remove());
+        }
     } catch (e) {
-        el.innerHTML = '';
+        if (request === fetchSatnogsInfo._request) el.replaceChildren();
     }
 }
 
@@ -68,7 +72,7 @@ function applyStatus(data) {
             const sp = document.getElementById('wf-spankhz');
             if (sp) sp.textContent = Math.round(SDR_KHZ / 2);
         }
-        if (statusFails >= 2) document.getElementById('conn-banner').style.display = 'none';
+        if (statusFails >= 2) document.getElementById('conn-banner').hidden = true;
         statusFails = 0;
         document.getElementById('rec-count').textContent = data.recording_count || 0;
         renderRecordPause(!!data.recordings_paused);
@@ -101,11 +105,11 @@ function applyStatus(data) {
         const hl = document.getElementById('wf-highlight');
         if (data.recording) {
             if (hl) {
-                hl.style.display = 'block';
+                hl.hidden = false;
                 document.getElementById('wf-highlight-label').textContent = `${data.satellite} — ${data.frequency_mhz} MHz`;
             }
         } else {
-            if (hl) hl.style.display = 'none';
+            if (hl) hl.hidden = true;
         }
 
         // Satellite marker target: the active pass's downlink, or
@@ -135,26 +139,26 @@ function applyStatus(data) {
         // Pass banner
         const banner = document.getElementById('pass-banner');
         if (data.manual_frequency_mhz) {
-            banner.className = 'pass-soon';
-            banner.textContent = `📻 Manual tune: ${data.manual_frequency_mhz} MHz — satellite tracking paused (click 🛰 Auto to resume)`;
+            banner.className = 'status-banner pass-soon';
+            banner.textContent = `Manual tune: ${data.manual_frequency_mhz} MHz — satellite tracking paused (select Auto to resume)`;
         } else if (data.pass_active && data.current_pass) {
-            banner.className = 'pass-active';
-            banner.textContent = `🔴 LIVE PASS: ${data.current_pass.sat_name} (${data.current_pass.frequency_mhz} MHz) — Max ${data.current_pass.max_alt}° — Sets at ${data.current_pass.set_local}` +
+            banner.className = 'status-banner pass-active';
+            banner.textContent = `Live pass: ${data.current_pass.sat_name} (${data.current_pass.frequency_mhz} MHz) — Max ${data.current_pass.max_alt}° — Sets at ${data.current_pass.set_local}` +
                 (data.doppler_hz ? ` — Doppler ${(data.doppler_hz/1000 >= 0 ? '+' : '')}${(data.doppler_hz/1000).toFixed(2)} kHz` : '');
         } else if (data.next_pass) {
             const mins = data.next_pass.countdown_min;
             if (mins < 60) {
-                banner.className = 'pass-soon';
-                banner.innerHTML = `⏳ Next pass: ${data.next_pass.sat_name} in <span class="countdown-big">${mins}min</span> — ${data.next_pass.rise_local} — Max ${data.next_pass.max_alt}°`;
+                banner.className = 'status-banner pass-soon';
+                banner.textContent = `Next pass: ${data.next_pass.sat_name} in ${Math.max(0, Math.round(mins))} min — ${data.next_pass.rise_local} — Max ${data.next_pass.max_alt}°`;
             } else {
-                banner.className = 'pass-idle';
+                banner.className = 'status-banner pass-idle';
                 banner.textContent = `Next pass: ${data.next_pass.sat_name} at ${data.next_pass.rise_local} — Max ${data.next_pass.max_alt}° (${Math.round(mins/60*10)/10}h)`;
             }
         } else {
-            banner.className = 'pass-idle';
+            banner.className = 'status-banner pass-idle';
             banner.textContent = 'No passes predicted in the next 24h';
         }
-        if (data.recordings_paused) banner.textContent += '  —  ⏸ recordings paused';
+        if (data.recordings_paused) banner.textContent += ' — Recordings paused';
 
         // SatNOGS info card: fetch once per pass (per catalog number)
         const activeCatnr = (data.pass_active && data.current_pass) ? data.current_pass.catnr : null;
@@ -174,7 +178,7 @@ async function fetchStatus() {
     try {
         applyStatus(await (await fetch('/status.json')).json());
     } catch(e) {
-        if (++statusFails >= 2) document.getElementById('conn-banner').style.display = 'block';
+        if (++statusFails >= 2) document.getElementById('conn-banner').hidden = false;
         console.error('Status fetch failed:', e);
     }
 }
@@ -197,7 +201,7 @@ function updateTleSyncBar(tle) {
         if (label) label.textContent = 'Updating ' + (tle.current || 'TLE data') + '…';
         if (count) count.textContent = tle.total ? tle.done + '/' + tle.total : '';
         if (fill) fill.style.width = (tle.total ? Math.round((tle.done / tle.total) * 100) : 0) + '%';
-        bar.style.display = 'block';
+        bar.hidden = false;
     } else if (starting) {
         const label = document.getElementById('tle-sync-label');
         const count = document.getElementById('tle-sync-count');
@@ -205,9 +209,9 @@ function updateTleSyncBar(tle) {
         if (label) label.textContent = 'Sync starting…';
         if (count) count.textContent = '';
         if (fill) fill.style.width = '0%';
-        bar.style.display = 'block';
+        bar.hidden = false;
     } else {
-        bar.style.display = 'none';
+        bar.hidden = true;
         tleSyncClickAt = 0;
         tleSyncWasActive = false;
     }
@@ -217,10 +221,7 @@ function renderTleBar() {
     const list = document.getElementById('passes-list');
     if (!list || !tleInfo || !tleInfo.active) return;
     const pct = tleInfo.total ? Math.round((tleInfo.done / tleInfo.total) * 100) : 0;
-    list.innerHTML = `<div style="padding:8px;font-size:0.95em;color:#888;">
-        📡 Updating TLE data — ${tleInfo.current || ''} (${tleInfo.done}/${tleInfo.total})
-        <div class="signal-bar" style="margin-top:4px;"><div class="signal-fill" style="width:${pct}%;"></div></div>
-    </div>`;
+    list.innerHTML = `<div class="empty-state">Updating TLE data — ${escHtml(tleInfo.current || '')} (${escHtml(tleInfo.done)}/${escHtml(tleInfo.total)})<div class="signal-bar tle-list-progress"><div class="signal-fill" style="width:${pct}%"></div></div></div>`;
 }
 
 
@@ -229,40 +230,37 @@ function renderTleBar() {
 function applyPasses(passes) {
     try {
         const list = document.getElementById('passes-list');
-        if (passes.length === 0) {
-            list.innerHTML = '<div style="color:#666;padding:10px;">No passes found in next 24h.</div>';
+        if (!Array.isArray(passes) || passes.length === 0) {
+            list.innerHTML = '<div class="empty-state">No passes found in the next 24 hours.</div>';
             return;
         }
-        let html = '';
         const now = Date.now() / 1000;
+        const nextIndex = passes.findIndex(x => x.rise_timestamp > now);
+        let html = '';
         passes.forEach((p, i) => {
             const isActive = p.rise_timestamp <= now && p.set_timestamp >= now;
-            const isNext = !isActive && passes.findIndex(x => x.rise_timestamp > now) === i;
-            const cls = isActive ? 'active' : (isNext ? 'next ' : '') + p.quality;
-            const countdown = isActive ? 'NOW' : (p.rise_timestamp - now > 0 ? 
-                `${Math.floor((p.rise_timestamp - now)/60)}min` : '');
-            const qIcon = p.quality === 'high' ? '🟢' : (p.quality === 'medium' ? '🟡' : '🔴');
-            // Receive plan: what this pass is listened to with and how
-            // the recording will be decoded (hover for details)
+            const isNext = !isActive && nextIndex === i;
+            const quality = ['high', 'medium', 'low'].includes(p.quality) ? p.quality : 'unknown';
+            const cls = isActive ? 'active' : (isNext ? 'next ' : '') + quality;
+            const countdown = isActive ? 'NOW' : (p.rise_timestamp - now > 0
+                ? `${Math.floor((p.rise_timestamp - now) / 60)}min` : '');
             const txDead = p.tx && p.tx.alive === false;
-            // Home-grown transmitter ledger (our own decode
-            // history): dark streak of passes without an image.
-            // Chip next to the curated SatNOGS flag - stale
-            // SatNOGS vs. measured truth
-            const homeDark = p.tx_home && p.tx_home.dark_streak >= 3;
-            const modeCls = 'pass-mode m-' + (p.mode || '').toLowerCase() + (txDead ? ' tx-dead' : '');
-            let planTip = p.plan || '';
+            const homeDark = p.tx_home && Number(p.tx_home.dark_streak) >= 3;
+            const mode = String(p.mode || '');
+            const modeClass = mode.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+            const modeCls = 'pass-mode m-' + modeClass + (txDead ? ' tx-dead' : '');
+            let planTip = String(p.plan || '');
             if (p.tx) planTip += `\nSatNOGS: ${p.tx.description || '?'} [${p.tx.mode || '?'}] ${p.tx.alive === false ? 'inactive' : 'active'} · ${p.tx.downlink_mhz} MHz`;
             if (p.tx_home) planTip += `\nCrabArk ledger: ${p.tx_home.dark_streak} dark pass(es) of ${p.tx_home.passes} tracked, last image ${p.tx_home.last_heard_ts ? Math.round((now - p.tx_home.last_heard_ts) / 3600) + ' h ago' : 'never'}`;
             if (p.freq_note) planTip += `\n${p.freq_note}`;
-            const modeChip = (p.mode ? `<span class="${modeCls}">${p.mode}</span>` : '')
-                + (homeDark ? `<span class="pass-mode tx-dead" title="our own decode history: no image in ${p.tx_home.dark_streak} passes">🦀${p.tx_home.dark_streak}×</span>` : '')
+            const modeChip = (mode ? `<span class="${modeCls}">${escHtml(mode)}</span>` : '')
+                + (homeDark ? `<span class="pass-mode tx-dead" title="Our decode history: no image in ${escHtml(p.tx_home.dark_streak)} passes">🦀${escHtml(p.tx_home.dark_streak)}×</span>` : '')
                 + (p.freq_note ? `<span class="pass-mode m-sstv" title="${escHtml(p.freq_note)}">🔄</span>` : '');
             html += `<div class="pass-row ${cls}" title="${escHtml(planTip)}">
-                <div class="pass-sat">${qIcon} ${p.sat_name} ${modeChip}</div>
-                <div class="pass-time">${p.rise_local} → ${p.set_local}</div>
-                <div class="pass-alt">${p.max_alt}°</div>
-                <div class="pass-freq">${p.frequency_mhz} MHz</div>
+                <div class="pass-sat"><span class="quality-dot ${quality}" title="${quality} elevation quality"></span><span class="pass-sat-name">${escHtml(p.sat_name || 'Unknown satellite')}</span>${modeChip}</div>
+                <div class="pass-time">${escHtml(p.rise_local)} → ${escHtml(p.set_local)}</div>
+                <div class="pass-alt">${escHtml(p.max_alt)}°</div>
+                <div class="pass-freq">${escHtml(p.frequency_mhz)} MHz</div>
                 <div class="pass-countdown">${countdown}</div>
             </div>`;
         });
@@ -282,7 +280,7 @@ async function fetchPasses() {
 // fallback poll and the WS 'recordings' topic push
 function applyRecordings(recordings) {
     const crabEl = document.getElementById('crab-count');
-    if (crabEl) crabEl.textContent = recordings.filter(r => r.decoded).length;
+    if (crabEl) crabEl.textContent = (Array.isArray(recordings) ? recordings : []).filter(r => r.decoded).length;
 }
 
 async function fetchCrabCount() {
@@ -298,10 +296,10 @@ function applyTrack(data) {
     try {
         const section = document.getElementById('track-section');
         if (!data.active) {
-            section.style.display = 'none';
+            section.hidden = true;
             return;
         }
-        section.style.display = 'block';
+        section.hidden = false;
         document.getElementById('track-sat').textContent = `${data.sat_name} (az ${data.now ? data.now.az : '—'}° / el ${data.now ? data.now.alt : '—'}°)`;
         drawTrack(data);
     } catch(e) { console.error('Error applying track:', e); }
@@ -325,7 +323,7 @@ function drawTrack(data) {
     ctx.fillRect(0, 0, w, h);
 
     // Elevation rings: 0, 30, 60 degrees
-    ctx.strokeStyle = '#16213e';
+    ctx.strokeStyle = '#1c2a3d';
     ctx.lineWidth = 1;
     for (const alt of [0, 30, 60]) {
         ctx.beginPath();
@@ -333,13 +331,13 @@ function drawTrack(data) {
         ctx.stroke();
     }
     // Cross-hair + azimuth labels
-    ctx.strokeStyle = '#0f3460';
+    ctx.strokeStyle = '#2b3c52';
     ctx.beginPath();
     ctx.moveTo(cx - R, cy); ctx.lineTo(cx + R, cy);
     ctx.moveTo(cx, cy - R); ctx.lineTo(cx, cy + R);
     ctx.stroke();
-    ctx.fillStyle = '#666';
-    ctx.font = '11px monospace';
+    ctx.fillStyle = '#8291a7';
+    ctx.font = '11px Consolas, monospace';
     ctx.textAlign = 'center';
     ctx.fillText('N', cx, cy - R - 6);
     ctx.fillText('S', cx, cy + R + 14);
@@ -373,7 +371,7 @@ function drawTrack(data) {
         ctx.stroke();
         ctx.setLineDash([]);
         // Flown portion (solid green)
-        ctx.strokeStyle = '#53d769';
+        ctx.strokeStyle = '#5eead4';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         started = false;
@@ -389,11 +387,11 @@ function drawTrack(data) {
     // Current position
     if (data.now) {
         const [x, y] = project(data.now);
-        ctx.fillStyle = '#53d769';
+        ctx.fillStyle = '#5eead4';
         ctx.beginPath();
         ctx.arc(x, y, 5, 0, 2 * Math.PI);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(83, 215, 105, 0.4)';
+        ctx.strokeStyle = 'rgba(94, 234, 212, 0.4)';
         ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.arc(x, y, 10, 0, 2 * Math.PI);
