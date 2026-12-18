@@ -2049,3 +2049,715 @@ registry, not just the current session.
   anymore; the popup/map stats say "entire registry".
 - tests/test_adsb.py section 18: registry-based hull with two live
   garbage positions gated out; all 18 sections pass, test_ws ok.
+
+### 2026-10-22 ~01:05 local — 🦀 ADS-B chain review: short-frame skip, failure-skip window, registry wipe guard, live-table CPR gate
+
+Review of the whole ADS-B decoding chain after the October demod and
+registry work (adversarial probes on top of the test suite; every
+finding verified, then fixed):
+
+- SHORT-FRAME OVER-SKIP (adsb.py demod): the scan skip after an
+  accepted frame was always the LONG span (290 samples = 120.8 us),
+  but a short reply (DF11/DF0/4/5) is only 64 us — every real frame
+  starting within 57 us after an all-call was silently dropped, and
+  all-calls are most of the ~35 frames/s. Short frames now skip the
+  short span (156 samples). A lost even/odd squitter also broke CPR
+  pairs, so position freshness suffered more than the raw frame count
+  suggests.
+- FAILURE-SKIP WINDOW (adsb.py demod, from the v3 preamble commit): a
+  pattern-passing but CRC-rejected candidate skipped its whole
+  would-be LONG span, eating real frames up to 121 us behind it. The
+  failure skip is now the short span (~57 us window); ghosts from a
+  failed long frame cost ~2 extra trials, still bounded by the
+  16-fail cap.
+- REGISTRY WIPE GUARD (adsb.py): load_aircrafts aborted on ONE corrupt
+  row and reset the registry to empty; the next save's DELETE then
+  wiped the whole adsb_aircrafts table — the all-time registry the
+  coverage hull is built from. Rows now load with per-row tolerance
+  (a corrupt row is skipped and cleaned out by the next save), and
+  the DELETE only runs after a successful load.
+- LIVE-TABLE CPR GATE (adsb.py, operator decision 2026-10-21): every
+  accepted position is now gated at ADSB_COVERAGE_MAX_KM (600) —
+  garbage global CPR pairs (the live 67.5N/9.6W / 31N/31.8E decodes)
+  no longer enter the live table, registry, message log or tracks;
+  same gate as the coverage hull. Note: the book's worked-example
+  aircraft (52.257N 3.919E) sits ~680 km out, so its pair is gated
+  too — a correct decode, but beyond the radio horizon, i.e. never
+  receivable from this station. tests 11/12 re-pinned with receivable
+  pairs (nearby + ~455 km mid-range); the book's frames stay in tests
+  4/5 (CPR math) and 12 (the gate).
+- tests/test_adsb.py sections 19-21 pin all four fixes; sections 11-13
+  updated for the gate. All 21 sections pass; test_ais, test_ws and
+  test_db still pass.
+
+### 2026-10-22 ~01:41 local — 🛰️ Meteor-M LRPT retune completed: track 137.9000, idle park follows, carrier notch derived from the tune
+
+Review of the operator's LRPT retune (137.9125 -> 137.9000 MHz; the
+~-77 kHz satellite offset in pass recordings was transmitter error,
+not dongle error - SatNOGS lists 137.9000 as the alternate channel).
+The retune itself was sound; completing it found three loose ends:
+
+- IDLE PARK (state.py, web/handler.py, tracking/scheduler.py): the
+  dongle still parked at 137.9125 between passes - 12.5 kHz off the
+  band the retune calls the LRPT band. All three park sites now use
+  config.METEOR_LRPT_HZ, the single source of truth also used by
+  TRACKED_SATS and IQ_RECORD_FREQS.
+- CALIBRATION RE-KEY (calibration.py): the second dongle's entry
+  (192.168.3.65:1234) still had the dead 137912500 key (the correction
+  lookup is exact-match); re-keyed to 137900000.
+- CARRIER NOTCH (decode.py _measure_signal_offset): the notch for
+  the 137.905 MHz land-mobile carrier was hardcoded at -67.8 kHz -
+  derived from the RETIRED 137.9125 tune (dongle 137.9725). After the
+  retune (dongle 137.9600) the carrier lands at -55 kHz, and -67.8 kHz
+  is 137.8922 MHz absolute: INSIDE the 72 kHz LRPT band, so the notch
+  pointed at the satellite, not the interferer. The baseband position
+  is now derived: config.LOCAL_CARRIER_BASEBAND_HZ =
+  LOCAL_CARRIER_NOTCH_HZ - (METEOR_LRPT_HZ + SDR_OFFSET_HZ), so a
+  retune cannot silently misplace it again.
+- COMMENT FIXES (decode.py): the centroid cap comment said 24 dB but
+  the code caps excess at 16x the floor (~12 dB) - the code is right
+  (a true 24 dB cap would let the carrier dominate the centroid), the
+  comment was wrong. The _measure_signal_offset docstring said the
+  carrier sits "below" the downlink; it sits above (137.905 >
+  137.896-137.900).
+- VERIFIED with synthetic captures: at the new geometry the
+  measurement finds the plateau (-62.9 kHz); a dark pass holding only
+  the carrier is still rejected (None -> tuner-offset fallback, which
+  the retune made correct); with the carrier present the centroid
+  skews +236 Hz toward it, and with the notch at its derived position
+  the skew drops to +162 Hz (the narrow +/-200 Hz notch only dents the
+  carrier's ~2 kHz smoothed main lobe - the 16x centroid cap and the
+  drift gate carry the rejection).
+- tests/test_lrpt.py section 8 pins the new geometry (plateau
+  -65..-59 kHz + carrier at -55 kHz) and the notch derivation;
+  _pick_product_png renumbered to section 9.
+
+### 2026-10-23 ~19:20 local — 📶 Waterfall pipeline rework + collapsible dongle options card (dashboard.js)
+
+The waterfall was sluggish, worst on mobile. The per-row paint loop
+drew 512 individual fillRects per pixel row, each with a freshly
+built `rgb(r,g,b)` string (parsed as CSS on every assignment) plus a
+`magnitudeToColor` array allocation — at 60 rows/s per dongle that is
+30k+ string parses, allocations and draw calls per second per dongle,
+before any GPU work. Dragging the Contrast/Range/Offset/Time sliders
+compounded it: every input event replayed the whole retained history
+synchronously.
+
+- ROW PAINT (dashboard.js): the palette is now a 256-entry RGBA LUT
+  evaluated once (`WF_PALETTE` from `magnitudeToColor`); a row is
+  written into a reusable 1-px `ImageData` and committed with ONE
+  `putImageData`. `mapDbRow` is gone. Micro-benchmark of the paint
+  loop: 0.194 ms/row -> 0.003 ms/row (~62x; JS-side only — the old
+  path's 512 draw calls + CSS color parses per row are on top of
+  that in a real browser).
+- SPECTRUM HOIST: `drawSpectrum` no longer runs per pixel row (n rows
+  per frame share one mean); it is drawn once per frame with the
+  newest row, in the live rAF and at the end of `replayWaterfall`.
+  The zoom mapping (`wfSrcBin`) is also computed once per frame.
+- REPLAY BATCHING: slider/zoom handlers now go through
+  `scheduleReplay` (one `replayWaterfall` per animation frame), so
+  dragging a control no longer replays the history per input event.
+- MOBILE ROW RATE: narrow screens (<860 px, the CSS breakpoint) now
+  request `rate=30` instead of `rate=60` from /waterfall.ws (the
+  server clamps 5..234); 30 rows/s still fills the default 5 s time
+  range at 2 px/row. Crossing the breakpoint re-sends `rate=` on the
+  live socket (resize listener).
+- COLLAPSIBLE OPTIONS CARD: each dongle block head has a new ⚙ toggle
+  next to the ▾ block collapse. It hides just the dongle's control
+  card so its waterfall spans the full width; state persists per
+  dongle (`dongle-card-collapsed-<id>`, same pattern as the block
+  collapse). Narrow screens start collapsed — same default
+  `initPanels` applies to the System Status panel.
+- Minor: one shared `TextDecoder` for the WS frames (was one
+  allocation per frame).
+
+Verified: `node --check`; new jsdom smoke `dashboard-wf-perf-smoke.js`
+(28/28: pixel-exact palette check of a pushed dB row through the new
+paint path, rate=60/30 negotiation + resize re-negotiation, card
+toggle/persistence/narrow-default, block collapse intact); existing
+smokes re-run green (auto-join, power, ADS-B; they needed a one-line
+`window.TextDecoder` stub — jsdom lacks it, browsers have it).
+Static-file change only — no receiver restart needed.
+
+### 2026-10-23 ~23:20 local — 🌊 Pass waterfall diagrams + 🛰️ ISS raw IQ kept
+
+Operator request: every recorded pass gets a waterfall diagram, even
+when nothing is decoded; and the raw IQ of ISS passes is kept (in case
+the SSTV decode has issues).
+
+- NEW `noaa_receiver/analysis/waterfall.py`: `pass_waterfall(wav_path)`
+  renders `<base>.waterfall.png` — a grayscale spectrogram (Hann FFT
+  rows in dBFS*10, 60 dB window below the row max, newest row at top,
+  720-row cap — same geometry and dBFS convention as the live waterfall
+  feed and the manual recording's waterfall.png). It reads the raw IQ
+  sibling when the pass recorded one (full capture band: the downlink
+  stays visible even when the decoder cannot make sense of it), else
+  the WAV audio (demod band — SSTV tone structure or silence).
+  Memory-safe: memmap/seek row reads, capped row count, ~1.5 MB read
+  per pass regardless of recording length. Idempotent; never touches a
+  real decode image.
+- Generation points: (1) scheduler pass end — EVERY recorded pass
+  leaves a waterfall; the pass-history `png` prefers a real decode
+  image and falls back to the waterfall, but the transmitter ledger
+  (`txstatus.note_pass_result`) still gets the DECODE image only — a
+  waterfall is not a heard transmitter; (2) `decode_recording` failure
+  (SSTV found nothing, no decoder, no raw IQ) and every SatDump failure
+  exit (timeout, error, no products) — covers the history page's Retry
+  button and background decodes that finish dark.
+- ISS raw IQ: `config.IQ_RECORD_FREQS` now includes `ISS_SSTV_HZ`
+  (437.550 MHz, new constant, also used by TRACKED_SATS) — ISS passes
+  record the untouched u8 baseband next to the WAV (~3 GB per full pass
+  at 2.4 Msps; single-dir station has 56 GB free). The IQ is KEPT:
+  `decode._keep_raw_iq` guards the SatDump success path (ISS never
+  deletes), and the SSTV path decodes from the WAV and never touches
+  the IQ. plan.py shows the ISS receive plan as "audio + raw IQ (kept
+  for decode retries)".
+- Plumbing: `history._scan_recordings` exposes `waterfall` (kept
+  distinct from `decoded`/`png` — a waterfall is not a decode);
+  `archive._FAMILY_SUFFIXES` moves it with the family; the /delete
+  endpoint removes it and its thumbnail; /decode answers carry
+  `waterfall` so the page shows it without a refresh. history.js:
+  slideshow appends the waterfall (🌊 label), pass cards read
+  "❌ not decoded — 🌊 waterfall", decode results show the image inline.
+- Tests: new `tests/test_waterfall.py` (config/IQ_RECORD_FREQS,
+  _keep_raw_iq, IQ-sourced waterfall with a carrier burst at the right
+  bin + mid-pass-only timing, WAV fallback with an SSTV-like tone,
+  too-short -> None, decode failure leaves waterfall + marker +
+  short-circuit, archiver moves the waterfall, get_recordings field) —
+  all OK. Re-ran green: test_radio (ISS pass now also writes .iq.u8),
+  test_txstatus, test_history, test_archive, test_lrpt, test_db,
+  test_manager. `node --check history.js` OK.
+- DEPLOYED 2026-10-23 ~23:22 local: `systemctl --user restart
+  prawnceiver` (idle, no pass active; Restart=always brought it back in
+  ~5 s). Verified live: /status.json healthy, /passes.json shows every
+  ISS pass with `iq_recording: true` and the plan "… + raw IQ (kept
+  for decode retries)". Next ISS pass 02:35 local (11.9°) — expect
+  "📡 IQ recording started" next to the WAV, the IQ KEPT after the
+  SSTV decode, and a 🌊 waterfall in the pass history (the SSTV decode
+  outside an ARISS event will fail -> waterfall from the IQ). Later
+  passes 04:09 (56°), 05:46 (57°), 07:23 (64°), 09:00 (41°) — the
+  archiver moves each ~3 GB IQ family to /mnt/nfs/prawnceiver.
+
+### 2026-10-23 ~23:25 local — 🛰️ ISS raw-IQ keep: audited + made visible
+
+Follow-up to the request "when ISS flies, keep the raw IQ": the
+guarantee was already live; this pass audited every IQ-removal path
+and made the keep visible in the console.
+
+- AUDIT (every os.remove/rmtree/move of an IQ file in the package):
+  the ONLY automatic deletion is the SatDump-success cleanup in
+  decode.py, already guarded by _keep_raw_iq (ISS never). /delete is
+  the operator's explicit whole-family removal; the archiver MOVES the
+  IQ to /mnt/nfs/prawnceiver (kept on the share). No pruning/cleanup
+  thread exists (checked app.py's thread list + server_noaa.py).
+- NEW: scheduler pass end now logs "🛰 Raw IQ kept (ISS pass, decode
+  fallback): <file> (<MB> MB)" for every ISS pass whose recording has
+  an IQ — the SSTV decode never touches the baseband, so the keep was
+  previously invisible.
+- NEW regression test (test_waterfall.py 6b): an ISS recording with an
+  .iq.u8 sibling survives decode_recording — IQ still on disk, waterfall
+  rendered from it. Full suite re-run green.
+- Restarted prawnceiver (idle, no pass active) — verified: healthy,
+  all 5 upcoming ISS passes show iq_recording=true. Next: 02:35 local
+  (11.9°), then 04:09 / 05:46 / 07:23 / 09:00. After each: expect
+  "📡 IQ recording started", the SSTV decode on the WAV, the
+  "Raw IQ kept" line, and a 🌊 waterfall; the archiver ships the
+  ~3 GB IQ to the NFS share.
+
+### 2026-10-23 ~23:30 local — 🌊 Waterfall backfill for all existing recordings
+
+One-time backfill (scratchpad script, not committed): every existing
+recording got its <base>.waterfall.png — 105 created (18 rendered
+from the raw IQ sibling, 87 from the WAV audio), 181 skipped as
+0-byte WAVs (empty fragments of the 2026-10-17 era — nothing to
+render). All land on the NFS archive next to their WAV; /recordings.json
+shows 105/286 recordings with a waterfall (the 15 decoded ones keep
+their decode image AND now have the waterfall). Spot-checked: the
+strongest IQ waterfall (Meteor-M 2-4 11:51 pass) shows the LRPT
+plateau at the expected -60 kHz offset. From now on the scheduler
+pass-end generation covers every new pass.
+
+### 2026-10-24 ~00:30 local — 📡 433.92 MHz recording analysed: Nexus/Rubicson weather sensors
+
+The operator's manual 38.7 s capture at 433.9208 MHz (QFH antenna,
+`Manual_433.9208MHz_20261023_234155.iq.u8`, now on the NFS archive)
+was analysed with the new `tools/iq433/` toolkit (catalog / decode /
+envelope / structure / full; scripts kept in the project per operator
+request, documented in AGENTS.md). Four OOK transmitters found — no
+broadband EMI, all narrowband digital telemetry:
+
+- 433.930957 MHz: single 108 ms PWM packet (ON 488/1467 µs, gap 975 µs),
+  payload `4C 80 58 47 5D C8` with a valid sum checksum (8.8 °C / 71 %RH
+  plausible). Exact protocol not pinned down (LaCrosse-TX-like timing;
+  F007TH/OSv1/LaCrosse-TX framing ruled out).
+- 433.9295 MHz: Nexus-family temp/humidity sensor, id 0x03, ch3,
+  19.8 °C, 57 %RH — 36-bit PPM rows (~470 µs pulse, ~1/2 ms gaps),
+  ~10 repeats every 74 ms.
+- 433.9008 MHz: Nexus-family temperature-only sensor, id 0x26, ch1,
+  19.0 °C, battery LOW — repeats every ~98 ms.
+- 433.9389 MHz: Rubicson/Solight/EMOS-family temperature sensor, id 0xA2,
+  ch1, 7.6 °C (CRC-8 0x31/0x6c matches) — ~12 repeats every 74 ms.
+
+So: the "short bursts" around 433.92 MHz are nearby wireless weather
+sensors (the classic cheap 433 MHz thermo-hygrometers). rtl_433 decodes
+this family automatically.
+
+## 2026-10-25 — Satellite tracking split: Meteor mode + ISS mode
+
+The single satellite auto-tracking mode was replaced by two per-dongle
+tracking modes: **Meteor tracking** (Meteor-M LRPT passes, 137.9 MHz) and
+**ISS tracking** (ISS passes, 437.55 MHz). The scheduler now runs two
+independent tracks, each with its own running pass, tune frequency,
+Doppler correction and signal peak (`state.mode_*`), so a Meteor dongle
+and an ISS dongle can record two overlapping passes at once. The role
+dropdown's "Satellites — auto tracking" entry became "Meteor tracking" /
+"ISS tracking" (`/sat_mode?d=<id>&mode=meteor|iss`, persisted in the
+dongles table as `sat_mode`); the auto-join checkbox now suspends a
+dedicated role only for the dongle's own mode's passes. The legacy
+single-track globals (current_pass/current_frequency/…) are maintained
+as a summary of the two tracks (Meteor preferred) for status.json,
+/track.json and the manual-tune endpoints; status.json additionally
+carries `mode_passes` and `mode_freqs`. Tests: tests/test_radio.py
+sections 1–14 (14 new: mode gating, peak attribution, mid-pass mode
+switch); jsdom smoke satmode-smoke.js 9/9.
+
+Deploy: 2026-10-25 ~16:55 UTC — `systemctl --user restart prawnceiver`
+loaded the mode split into the running station (the service had been up
+since 2026-10-23, so /sat_mode 404'd until then). Dongle :1234 tracks
+Meteor, :1235 tracks ISS.
+
+## 2026-10-25 — AGC toggle for the dongle gain
+
+The dongle card gained a tuner-gain toggle (AGC on/off,
+/gain_dongle?d=<id>&on=0|1): on = the tuner's own automatic gain
+control, off = the calibrated fixed gain (SDR_DONGLE_GAIN). The running
+capture restarts on the switch; the flag persists in the dongles table.
+
+## 2026-10-25 — Data-collection tuning
+
+Config changes (operator request): decoded-frame log retention 24 h ->
+72 h for all five decoders, ADSB registry window 24 h -> 7 days,
+ADSB_RECENT_MSGS 10 -> 20, PASS_MARGIN_SECS 60 -> 90 (more signal before
+rise / after set in every pass recording). ADS-B dongle :1235 identified
+(it streams the 1090 MHz role); satellite dongle :1234. Prawntenna
+buffer spawn options -b 15 -n 1000 applied on both dongles earlier in
+the day: no regression, kept.
+
+## 2026-10-25 — ISM role: 433.92 MHz sensor decoding (new page /ism)
+
+New dedicated dongle role like POCSAG/ADS-B (role dropdown entry 🌡 ISM,
+/ism_dongle?d=<id>&on=0|1): the dongle parks on 433.92 MHz
+(config.ISM_CENTER_HZ) and decodes the OOK telemetry of the cheap
+thermo-hygrometers heard there — the 2026-10-23/24 tools/iq433 analysis
+turned into a live streaming decoder (noaa_receiver/decoding/ism.py,
+OokDecoder: |LP 25 kHz(shift)| envelope at 100 kS/s, run timing, >3 ms
+packet gap, PWM/PPM auto-detect, both polarities). Payload decoders:
+Nexus/Rubicson 36-bit PPM rows (channel = flags&3 + 1, battery bit3,
+Rubicson CRC-8 0x31/0x6c separates temperature-only sensors) and the
+unnamed PWM48 device (6 bytes, sum checksum, 7-symbol preamble).
+
+Dashboard: new nav entry + page /ism (ism.html + ism.js — sensor
+registry table + live packet feed via WS topics 'ism'/'ismlog', HTTP
+fallback /ism.json + /ismlog.json?count=); persistent log ism_messages
+(72 h retention, like the other decoders), sensor registry rebuilt from
+its tail on startup. Auto-join suspends the ISM role during passes of
+the dongle's sat mode like any dedicated role.
+
+Decoder fixes found against the real 2026-10-23 recording (test_ism
+end-to-end, all four sensors): 10 us single-sample noise spikes inside
+gaps fabricated phantom bits and split gap clusters (runs < 150 us are
+now ignored); threshold wobble split long PWM pulses into fragments
+(run merge / block-edge dip tolerance 80/100 us -> 300 us — the shortest
+real inter-pulse gap is ~975 us); the channel nibble encoding is
+flags&3 + 1 (0xA->ch3, 0x0->ch1, 0x8->ch1 — verified on all three
+recorded sensors), not (flags>>2)&3 + 1.
+
+Also fixed in passing: gain_auto existed in memory only since the AGC
+commit — the dongles-table column is now created (db migration) and
+persisted, and the five dedicated-role capture threads apply the AGC
+flag too (dongle_gain_db instead of the raw SDR_DONGLE_GAIN lookup).
+Supervisor spawns ism_capture_thread; dongles.json carries the ism
+flag. Tests: tests/test_ism.py (payload units, synthetic PPM stream,
+real-recording end-to-end, registry/log plumbing), test_radio/test_db/
+test_ws/test_manager/test_adsb/test_power/test_waterfall re-run OK;
+img/ISM.png + img/thumbs/ISM.jpg generated placeholders (PIL) for the
+nav menu.
+
+## 2026-10-26 ~16:30 UTC — Reverted the rtl_tcp buffer spawn options (-b/-n) on the dongle host
+
+Operator request: undo yesterday's Prawntenna buffer tuning. Both dongles
+republished via the manager (`/publish?d=<serial>&port=<port>&buffers=&buflen=`
+— an empty value clears the remembered option): satellite v5 :1234 was at
+`-b 30 -n 2000`, ADS-B :1235 at `-b 15 -n 1000`; both now run pure rtl_tcp
+defaults (implicit -b 15 -n 500), spawn_opts back to `-f 137680000
+-s 2400000` / `-P -3`. rtl_tcp restarted on the republish — the receiver
+reconnected via its normal backoff (~1 min), both streams clean
+afterwards (no new rate-flake warnings after the restart window).
+
+## 2026-10-26 ~18:05 UTC — 📶 :1234 waterfall hangs diagnosed: the dongle host's WiFi link, not the code
+
+Operator report: periodic (~2.5 s) hangs in the :1234 waterfall. Measured
+the /waterfall.ws row feed directly (25 s + 60 s probes, rate=100/60):
+backend row production is smooth (median gap 11 ms, p99 35 ms) EXCEPT
+real stalls — one 13 s gap in 60 s, with the capture thread logging
+`SDR thread error (dongle ...:1234): timed out` at 17:56:04 and
+reconnecting 5 s later. The frontend/new waterfall code is not involved.
+Journal, last 24 h: 99 `timed out` + 123 `No route to host` errors on
+:1234; 7 days: 1662 + 5367 — chronic. A 4.5-minute total outage
+(No-route every ~18 s) hit 17:29-17:33 UTC. The ADS-B dongle :1235 on
+the SAME host shows the milder form (rate-flake warnings 1.6-3.2 vs
+2.4 Msps every few minutes). Ping to 192.168.3.245: 0% loss but
+avg RTT 6.7 ms, jitter ±5 ms — WiFi-grade (wired was 0.7 ms on
+2026-10-11). Same failure mode as the 2026-10-11 entry: 2x2.4 Msps
+rtl_tcp = 76.8 Mbit/s saturates WiFi; rtl_tcp's default buffer slack
+(-n 500 = ~1.7 s) absorbs nothing longer, so the waterfall freezes for
+the stall duration and catches up after. Fix: wire the dongle host
+(documented zero-gap fix), or 5 GHz/AP work, or lower sample rates.
+
+## 2026-10-26 ~18:40 UTC — 📶 Correction + refined diagnosis: the :1234 hangs are RF noise bursts, not the WiFi link
+
+Operator correction: the SECOND waterfall (:1235, same dongle host) does
+NOT hang when left alone — but when tuned to the same ~139 MHz it shows
+the SAME artifact, and no dongle shows it tuned high (e.g. 400 MHz).
+So the earlier "WiFi starvation" entry above is wrong about the cause
+(the link is shared; a starving link would hit both streams equally).
+
+Measured with :1234 parked at 139 MHz for 90 s: broadband impulsive
+bursts — 393 of 512 bins (the whole 2.4 MHz span) rise ~8 dB over the
+per-bin median in clusters lasting ~50-100 ms, every ~1-2.5 s. That is
+external/RF-level interference reaching both dongles' antennas/front-
+ends in the VHF range, painted as periodic bright "lines" (each burst
+row is peak-normalized, so the burst crushes the rest of that row too).
+Not the decoder, not the waterfall code, not the rtl_tcp path.
+
+Candidate sources to eliminate one by one (power each off, watch the
+waterfall): the powerline-ethernet adapter tried today (notorious
+broadband polluter — unplug if still in place), LED drivers / phone
+chargers / switching PSUs near the antennas, and 2.4 GHz WiFi TX
+harmonics (2400/17 = 141.2 MHz — the Pi's own wifi is a suspect;
+its bursts land right in the 137-142 MHz window). At 400 MHz the
+R820T front-end coupling/antenna response hides the source.
+
+## 2026-10-26 ~20:00 UTC — 🏭 141 MHz line forest identified: SMPS/inverter harmonic comb
+
+Deep analysis of the manual recording `Manual_141.2286MHz_20261026_190055`:
+~21 continuous narrowband carriers on an exact 61.07 kHz comb spanning the
+whole 2.4 MHz capture, each ~5 kHz wide, individually FM-modulated with
+stable tones (~3.9 kHz sidebands, control-loop limit cycle). Rock-stable
+frequencies (<20 Hz over 11 s), no Doppler -> terrestrial, not a satellite.
+Comb anchored at ~141.31 MHz + n*61.07 kHz; NOT a WiFi TX harmonic (WiFi
+subcarriers sit on a 312.5 kHz grid; comb is not aligned to it). Verdict:
+switching-power-supply/inverter common-mode radiation (solar inverter, UPS,
+LED driver or the dongle host's own 5V buck) coupling into the antenna
+feedline, NOT a real transmitter. Disappears toward 400 MHz because the
+harmonic jitter smears the comb. Fix: ferrites on the feedline, separate the
+RTL dongle power feed from the polluter, or move the antenna.
+
+### 2026-10-27 ~22:50 CEST — 📻 DAB+ reception verified (welle.io 2.4 on the dongle host)
+
+- Installed welle.io 2.4 (welle-cli) on prawntenna2 host (192.168.3.245)
+  and on the prawnceiver VM — both from Debian/Ubuntu repos, no build.
+- Live test on the R820T dongle host (127.0.0.1:34803, AIS role dongle,
+  paused in prawnceiver for the test, unpaused after):
+  channel 5C (178.352 MHz) locked at SNR 16 dB, full FIC decode,
+  ensemble "DR Deutschland" (0x10BC), 15 services incl. Dlf, Dlf Kultur,
+  Dlf Nova, ENERGY, Schwarzwaldradio, radio horeb, ERF Plus.
+  100 s audio dump to /tmp/Dlf.msc grew to 1.1 MB — full DAB+ (AAC) decode
+  chain confirmed end-to-end through rtl_tcp.
+- Second dongle (v5, 127.0.0.1:34727, 137.68 MHz) NOT tested for DAB
+  (satellite role active). 5C reception requires a VHF-capable antenna
+  gain setting; 29.7 dB fixed gain worked (auto gain also fine).
+- Conclusion: a DAB+ role on the AIS dongle is feasible; welle-cli -c 5C
+  -d -F rtl_tcp,<dongle-host>:34803 -g -1 is the reference command.
+- welle-cli gotcha: it needs a valid client connection slot on the
+  dongle host's rtl_tcp — use the /pause_dongle API to free the slot
+  before testing, unpause afterwards.
+
+### 2026-10-27 ~23:05 CEST — 📻 DAB+ role wired into the dashboard (untested live)
+
+- Backend: /dab.json (ensemble + services + DLS + MOT status),
+  /dab_dongle?d=<id>&on=1|0 (the role toggle, like /ism_dongle),
+  /dab_channel?d=<id>&ch=<block> (persisted retune), /dab_slide?sid=
+  (MOT image proxy), /dab_audio/<sid> (MP3 audio proxy) in
+  web/handler.py; the dab role flag + dab_channel in the dongles table
+  (db.py migration), the dab branch in sdr_thread's role dispatch,
+  decoding/dab.py (welle-cli process manager: spawn/restart with
+  backoff, channel-change detection, mux.json polling into module
+  state, MOT slide cache).
+- Frontend: DAB+ card on the dashboard (role dropdown entry + station
+  name, ensemble, signal, MOT slideshow image, DLS text, prev/next
+  station buttons, click-to-play station list, audio player) —
+  dab.html + dab.js following the ism.html/ism.js pattern; nav.js entry.
+- Live-verified 2026-10-27 ~22:50 (see the entry above): 5C locked at
+  SNR 16 dB through the R820T + prawntenna, 15 services decoded.
+
+## 2026-10-27 ~22:36 — DAB+ feature finished (dab.js, decoding/dab.py, web/html/dab.html)
+
+- `noaa_receiver/decoding/dab.py`: welle-cli web-mode plumbing — `_fetch_json`
+  (127.0.0.1:9090 /mux.json), `dab_capture_thread` (rtl_tcp lifecycle,
+  restart-with-backoff, role/pause handover), `dab_status` snapshot,
+  `set_dab_channel` retune, `dab_slide` MOT cache.
+- `dab.js` (repo root): dashboard page — station table, DLS text,
+  slideshow (`/dab_slide?sid=`), audio player (`/dab_audio/<sid>`),
+  prev/next, WS `dab` topic fallback poll.
+- `noaa_receiver/web/html/dab.html`: page markup + styles.
+- Tests: `tests/test_dab.py` — unit (canned mux.json via monkeypatched
+  `_fetch_json`, channel validation incl. dongle-role gate) and E2E
+  (real welle-cli -w 8801 against the NFS capture
+  `Manual_178.352MHz_20261027_221501.iq.u8`, 77 TFs, null symbol at 38).
+  `ALL DAB+ TESTS PASSED`.
+
+## 2026-10-27 ~22:45 — fix: leaving the DAB+ role in the dashboard did nothing
+
+The role dropdown's change handler only sent the "turn the current role
+off" request for roles in its hardcoded DED list — `dab` (and `ism`) were
+never added. Leaving DAB+ therefore never sent
+`/dab_dongle?d=<id>&on=0`, the backend kept `dab=true`, dongles.json kept
+reporting the role and the dropdown snapped back on the next poll
+(welle-cli kept running). Fix: `dab` + `ism` added to DED in
+`dashboard.js` (one line). Backend `set_dongle_dab`/`_set_dongle_role`
+verified correct. Regression: jsdom smoke `/tmp/prawn-jsdom/smoke-dab.js`
+(4 checks, fails on the pre-fix code).
+
+## 2026-10-29 — raw IQ of successfully decoded passes is now deleted automatically
+
+`decode._satdump_decode` already removed the `.iq.u8` when SatDump produced
+a composite image, but kept it on "products, no image" successes — 69 such
+files (~158 GB) had piled up on the NFS share and were deleted manually.
+Now every successful decode deletes the raw IQ via the new
+`decode._delete_raw_iq_after_success` (both success branches call it);
+failed decodes still keep the IQ for retries, and ISS raw IQ is never
+deleted (`_keep_raw_iq`). Regression: `tests/test_waterfall.py` section 6c.
+
+## 2026-11-01 ~14:00 UTC — antennas on the dongle host (192.168.3.245)
+
+Operator hardware update:
+
+- Dongle 192.168.3.245:1234 (ADS-B role): self-built **moxon** antenna
+  cut for 1090 MHz. Expect noticeably better ADS-B range on the
+  north/west approaches than the previous whips.
+- Dongle 192.168.3.245:1235 (satellite/sdr-thread role): self-built
+  **V-dipole** cut for 137.9 MHz (Meteor-M LRPT downlinks).
+
+Both antennas are the operator's own builds; the passthrough via the
+prawntenna manager is unchanged (same rtl_tcp ports 1234/1235).
+
+## 2026-11-01 ~15:00 UTC — moxon on 1234 was mounted horizontally, now vertical
+
+The operator had attached the 1090 MHz moxon **horizontally**; it is now
+mounted **vertically** (ADS-B is vertically polarized — horizontal
+mounting costs ~20 dB of coupling). That likely explains the weak
+edge-of-range behavior observed earlier today (4D2507 / EZY97VL /
+DLH4J dropping position updates at ~130 km): polarization loss, not
+the moxon's directional pattern. ADS-B range should now improve in
+ALL directions, including the southeast sector.
+
+## 2026-11-07 ~11:55 — ⏸️ Dongle pause fixed in worker mode (b4e09b8)
+
+Pause/play was broken since the per-dongle worker processes went in: the
+master couldn't close the worker's rtl_tcp socket, so the stream (and
+waterfall) kept flowing, and play never reached the worker. Fixed in
+worker.py (worker closes its own socket on pause) + radio.py (master
+notifies the worker on play; stream loop breaks on paused). Verified
+against a real worker subprocess and live over /pause_dongle; service
+restarted at 11:51 with no pass ongoing. Confirmed working by operator.
+
+## 2026-11-07 ~12:10 — ✈️ ADS-B on the 1234 dongle now decoded by readsb (e8eea6b)
+
+When a dongle whose rtl_tcp endpoint matches readsb's feed
+(/etc/default/readsb: 192.168.3.245:1234) is set to ADS-B, prawnceiver
+no longer runs its own demodulator on it — rtl_tcp serves one client
+and the two were fighting over the dongle. The worker leaves the slot
+to readsb's bridge; the master consumes readsb's Beast output (30005)
+and feeds it through the same parse_frame/handle_message path, so the
+dashboard, registry, log and military flag are unchanged. Verified
+live: 38 aircraft with callsigns/altitudes via /adsb.json with
+stats.src=readsb; role-off cleans up. Other dongles keep the homegrown
+decoder. Note: the waterfall on a readsb-backed dongle is frozen while
+in ADS-B mode (readsb owns the IQ), and readsb keeps the dongle's
+rtl_tcp slot even after prawnceiver leaves the role (stop the readsb
+service to fully free 1234).
+
+## 2026-11-07 ~12:20 — ✈️ Dashboard: ADS-B dongle shows the live map, not the waterfall
+
+A dongle in the ADS-B role now hides its waterfall block and embeds the
+live aircraft map (same /adsb.json data as the /adsb page, Leaflet
+loaded on demand, "→ full page" link) in its place. The control card
+stays visible so the role can be switched back.
+
+## 2026-11-07 ~13:00 — ✈️ readsb service now follows the ADS-B role (c7bc31c)
+
+Leaving the ADS-B role on the 1234 dongle now stops the readsb service
+(its bridge held the dongle's single rtl_tcp client slot, blocking the
+dongle for other roles); entering the role starts it again. Managed
+passwordless via a narrow sudoers rule (/etc/sudoers.d/prawnsdr-readsb:
+only start/stop/restart/is-active of readsb.service). Verified live:
+role off -> readsb inactive, role on -> active + aircraft decoding.
+
+## 2026-11-08 ~21:26 — ⚡ Dongle card: direct-sampling (HF) checkbox in manual mode
+
+The manual section of each dongle card now has a "⚡ Direct sampling
+(HF, 0.5–28.8 MHz)" checkbox (`/direct_sample_dongle?d=<id>&on=0|1`,
+persisted in the dongles table as `direct_sample`). When on, the R820T
+tuner is bypassed via rtl_tcp control command 0x09 (Q-ADC) so the
+dongle receives below the tuner's 24 MHz floor; the per-dongle tune
+field then accepts 0.5–28.8 MHz (`/tune_dongle` range check follows the
+flag; at 2.4 Msps the baseband spans 0–2.4 MHz and higher HF aliases
+into it mod 2.4 MHz). Turning it off clears a sub-24 MHz override.
+Local USB dongles get a private rtl_tcp on 127.0.0.1:35<idx> because
+the stock rtl_sdr CLI has no direct-sampling flag. Worker processes
+learn the flag via the cfg frame and restart their capture on a flip.
+Test: tests/test_radio.py #17 (cmd 0x09 on connect, persistence,
+worker cfg, override clearing) — all radio tests pass.
+
+## 2026-11-10 ~20:30 — 📻 28.8 MHz "signal" confirmed as direct-sampling birdie
+
+A strong (~48 dB over noise), perfectly stable, unmodulated carrier at
+28.8000 MHz showed up in direct-sampling (Q-ADC) mode. 45 s raw IQ
+capture (Manual_28.7000MHz_20261110_201612) confirmed: single line,
+no sidebands > -54 dB, envelope variation 1.9 %, sub-Hz drift — no
+LSB/USB content. Disappears when direct sampling is turned off, i.e.
+it is the dongle's own 28.8 MHz reference crystal / alias fold point
+(28.8 = 12 x 2.4 MHz sample rate -> DC), not an over-the-air signal.
+
+## 2026-11-11 ~18:30 — 🔌 Blog V4L on krabstral: fork driver + bias tee + HF dongle role
+
+- krabstral now runs the **rtlsdrblog/rtl-sdr-blog fork** (not plain
+  osmocom): built from git into /usr/local (librtlsdr.so.0.6git), old
+  Debian lib removed, `dvb_usb_rtl28xxu` blacklisted, rebooted.
+  The fork's rtl_tcp adds **cmd 0x0e = bias tee** and a ring buffer;
+  V4L detected ("RTL-SDR Blog V4 Lite Detected"). prawntenna's proxy
+  relays 0x0e to the upstream fork rtl_tcp; its spawn also accepts
+  biastee=1 (-T).
+- prawnceiver: new **`/bias_dongle?d=<id>&on=0|1`** (radio.set_dongle_bias_tee)
+  — Blog V4/V4L only (USB product string via the prawntenna manager for
+  remote dongles), persisted in the dongles table (`bias_tee` column),
+  sent live over the running capture socket (single-client daemon) and
+  re-asserted on reconnect while ON. dongles.json carries `bias_tee` +
+  `bias_tee_supported`; dashboard shows a 🔋 checkbox on V4/V4L cards.
+- Tuner label now model-aware: the rtl_tcp handshake reports R820T even
+  for the V4L (R828S masquerades over I2C), so V4L/V4 are recognized by
+  USB product string → card source line shows "R828S (Blog V4L)".
+- **HF**: Blog V4/V4L upconvert HF natively (fork drives them below
+  24 MHz through the tuner path), so `/tune` and `/tune_dongle` accept
+  0.5–28.8 MHz for those dongles even without direct sampling; the tune
+  input min/max follows. New HF band-jump presets (40 m/20 m FT8,
+  31 m SW broadcast). The V4L on krabstral is the station's HF dongle.
+- Tests: tests/test_radio.py #18 (bias tee: refuse unsupported, 0x0e
+  live + on reconnect while ON, persistence, worker cfg); jsdom
+  v4l-smoke.js 8/8; full radio/manager/db/ws/scan suites pass.
+
+## 2026-11-11 ~17:50 — 🐛 direct sampling no longer leaks into role/mode switches
+
+Bug: the persisted direct_sample flag was applied on every capture
+connect regardless of the tuned band, so switching from HF (direct
+sampling, cmd 0x09=2) to a dedicated role or a satellite pass left the
+rtl_tcp daemon locked in Q-ADC direct mode — the tuner stayed bypassed
+on VHF/UHF bands. Fix: sdr_capture_thread gates direct sampling on the
+tuned frequency being below the 24 MHz tuner floor (0x09=0 otherwise),
+covering role switches, sat_mode switches and passes in both the main
+process and the worker. The flag itself stays ON, so the next manual
+HF tune resumes direct sampling. Test: tests/test_radio.py #19.
+
+## 2026-11-11 ~18:00 — 🧹 Software DC-spike removal (gr-correctiq-style)
+
+The DC spike seen across the waterfall is the tuner LO leakage at the
+tuned center; SDR_OFFSET_HZ only displaces it to +60 kHz where narrow
+zooms still show it. Added dsp.dc_remove (config DC_REMOVE): a slow IIR
+DC estimate + instantaneous block mean, subtracted right after
+iq_to_complex and BEFORE the offset rotation — shared by waterfall FFT
+and demod, in master and worker capture threads. Recordings keep raw IQ
+(decode already notches LOCAL_CARRIER_NOTCH). Test: test_dsp.py
+(spike 40+25j cancelled, 0 Hz bin >40 dB down, block-wise deterministic,
+IIR tracks DC steps). Also: add_dongle now fetches usb_name/serial from
+the prawntenna manager at registration, so worker-delegated dongles
+show their model in the master too (V4L card: "R828S (Blog V4L)",
+bias_tee_supported: true; /bias_dongle verified live on/off).
+Note: tests/test_waterfall.py fails on a stale fixture ("waterfall None
+when absent") — pre-existing on 2eb3e08, unrelated.
+
+## 2026-11-11 ~18:10 — 🐛 HF-capable dongles now accept the union tune range 0.5-1766 MHz
+
+The HF change had replaced the accepted range with 0.5-28.8 MHz on
+V4/V4L / direct-sampling dongles, so every VHF/UHF band preset
+(144.8, 1090, ...) was rejected with "Frequency out of HF range".
+Now 0.5-1766 MHz is accepted there: <24 MHz via direct sampling /
+native upconverter, >=24 MHz via the tuner (the 0x09 gate from the
+previous fix picks the right mode per frequency). Verified live:
+/tune_dongle 144.8 and 7.074 both accepted on the V4L, 2000 MHz
+rejected, /tune global OK, auto-restore OK. jsdom v4l-smoke 8/8.
+
+## 2026-11-11 ~18:40 — 🛰 137 MHz mystery signal identified: Orbcomm S6 + S10
+
+Two manual recordings at 137.7137 MHz (20261111_180249 120 s,
+20261111_180528 48 s, V4L on krabstral) showed two constant-frequency,
+bursty emitters (8-16 dB strength swings) at 137.6647 and 137.8028 MHz
+plus the DC/LO line at the tuner freq 137.7737. Fine tracking shows a
+shared ~+1.1 kHz Doppler offset on both -> they sit exactly on the
+Orbcomm S-channel raster S6 (137.6625) and S10 (137.8000): one Orbcomm
+LEO passing, bursty SDPSK = varying strength. The preflight's POCSAG
+"lock" on 137.803 is a false positive on the Orbcomm waveform (tone-only
+pages, no text); Orbcomm decode of these short captures yields no valid
+packets without ephemeris tracking. New repo tool: tools/iqband/analyze.py
+(per-emitter power track, Doppler drift, POCSAG attempt, Orbcomm raster
+match). Recordings are on the NFS share under recordings/manual/.
+
+## 2026-11-11 ~19:10 — 🛰 Orbcomm decode attempt on the manual captures: 0 packets
+
+Yes, Orbcomm is decodable — the repo has the full receiver
+(decoding/orbcomm.py, live Orbcomm role on 137.5 MHz). Added
+tools/iqband/orbcomm_decode.py to run that demodulator offline over a
+recording (per-channel rotator = tuner - channel; validated on synthetic
+packets). On the two 137.7137 MHz manual captures: 0 packets, symbol
+phase never locks — the S6/S10 emitters are only ~12 dB over the noise
+floor and bursty (edge-of-pass). To decode Orbcomm, record via the
+Orbcomm role during a higher pass instead of manual tunes.
+
+## 2026-11-11 ~18:50 — 🧹 DC-spike removal now covers every dongle mode
+
+dc_remove (gated by config DC_REMOVE, no-op when False) is applied at
+every live IQ entry point, not just the satellite capture thread:
+sdr_capture_thread (radio.py), AIS, APRS, ADS-B, Orbcomm, POCSAG
+capture threads and the ISM feed. Offline decode of raw recordings
+(decode.py) is untouched — recordings stay raw (decode notches the
+carrier). Prawntenna was considered as the central place for this
+(fixes all proxy clients at once) but rejected: the proxy stream is
+the archival/raw source and prawntenna's Pi host has no numpy — keep
+removal per-consumer in prawnceiver. Tests: dsp/radio/ism/orbcomm/
+pocsag/adsb/aprs/ws all pass (test_ais + test_waterfall fail on stale
+fixtures, pre-existing).
+
+## 2026-11-11 ~18:50 — 🔌 V4L guide follow-up: direct sampling must never be used on V4/V4L
+
+rtl-sdr.com/v4l: "Unlike the V3, there is no need to activate direct
+sampling to receive HF... Activating direct sampling mode on a V4
+dongle will yield no results." So the ⚡ checkbox is now refused on
+Blog V4/V4L (/direct_sample_dongle -> 400, set_dongle_direct_sample ->
+False) and the capture gate never sends 0x09=2 to them even if the
+flag is set — HF tunes go through the native upconverter (0x09=0).
+Dashboard hides the DS checkbox on V4/V4L cards; HF range 0.5-1766 MHz
+unchanged. Also noted from the guide: bias tee is 4.5 V / 180 mA max
+with a red LED by the SMA (our 0x0e toggle covers it; DVB blacklist
+already prevents the legacy always-on tee), EEPROM strings must stay
+RTLSDRBlog/Blog V4L (driver + our model detection rely on them), and IF
+AGC must stay off (we never send cmd 0x08). Verified live: DS toggle
+refused, 7.074 + 144.8 tune OK. Test: test_radio.py #20.
+
+## 2026-11-11 ~19:00 — 🔋 Double confirmation before bias tee ON
+
+The V4/V4L bias tee puts 4.5 V (max 180 mA) on the antenna port; a
+DC-short antenna without an LNA can be damaged (rtl-sdr.com V4L guide).
+The dashboard 🔋 checkbox now asks two confirm() dialogs before
+enabling (reverts the box if either is cancelled); turning OFF needs no
+confirmation. Tooltip carries the warning + red-LED note.
+
+## 2026-11-11 ~19:20 — 🧹 DC spike removed from the decode path too (raw files stay raw)
+
+The raw .iq.u8 recordings keep the LO/DC spike (archival convention),
+but decode.py now runs dc_remove before both the offset shift
+(_centered_cf32) and the signal-offset spectrum (_measure_signal_offset),
+so the spike and its skirts can no longer sit at the +60 kHz band edge
+next to the 72 kHz LRPT signal during Meteor image decoding. Verified
+on a synthetic recording: spike 30 dB below the tone after the shift,
+raw file on disk untouched. test_lrpt OOM-kills in this 12 GB env on the
+baseline tree too (pre-existing), so the targeted check above stands in.

@@ -112,6 +112,12 @@ CREATE TABLE IF NOT EXISTS adsb_messages (
     id INTEGER PRIMARY KEY, ts REAL, entry TEXT);
 CREATE INDEX IF NOT EXISTS adsb_messages_ts ON adsb_messages(ts);
 
+-- Decoded 433.92 MHz ISM sensor packets (see decoding/ism.py); the
+-- sensor registry is rebuilt from this log's tail on startup
+CREATE TABLE IF NOT EXISTS ism_messages (
+    id INTEGER PRIMARY KEY, ts REAL, entry TEXT);
+CREATE INDEX IF NOT EXISTS ism_messages_ts ON ism_messages(ts);
+
 -- Every ADS-B aircraft ever received (like the AIS ships table);
 -- the full aircraft dict is kept as JSON so the page shape is stable
 CREATE TABLE IF NOT EXISTS adsb_aircrafts (
@@ -184,6 +190,56 @@ def connect():
                 # ADS-B dongle role (see decoding/adsb.py)
                 _conn.execute("ALTER TABLE dongles"
                               " ADD COLUMN adsb INTEGER DEFAULT 0")
+                _conn.commit()
+            if "auto_sat" not in cols:
+                # Auto-join satellite passes: a dongle in a dedicated
+                # decode role leaves it during a pass and returns after
+                # set (the checkbox on its dashboard card; see
+                # radio.set_dongle_auto_sat)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN auto_sat INTEGER DEFAULT 0")
+                _conn.commit()
+            if "sat_mode" not in cols:
+                # Satellite tracking mode: which pass family this dongle
+                # follows ('meteor' or 'iss' — the two modes replace the
+                # single auto-tracking mode; see radio.set_dongle_sat_mode)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN sat_mode TEXT DEFAULT 'meteor'")
+                _conn.commit()
+            if "ism" not in cols:
+                # ISM sensor decoding role (see decoding/ism.py)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN ism INTEGER DEFAULT 0")
+                _conn.commit()
+            if "gain_auto" not in cols:
+                # Per-dongle AGC toggle (see radio.set_dongle_gain_auto):
+                # the flag existed in memory only before this column
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN gain_auto INTEGER DEFAULT 0")
+                _conn.commit()
+            if "dab" not in cols:
+                # DAB+ broadcast-radio role (see decoding/dab.py)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN dab INTEGER DEFAULT 0")
+                _conn.commit()
+            if "dab_channel" not in cols:
+                # The DAB block a dongle in the DAB+ role tunes
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN dab_channel TEXT DEFAULT '5C'")
+                _conn.commit()
+            if "direct_sample" not in cols:
+                # Direct sampling (HF below the tuner range) checkbox on
+                # the dongle card's manual section — rtl_tcp control
+                # command 0x09, Q-ADC (see radio.set_dongle_direct_sample)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN direct_sample INTEGER DEFAULT 0")
+                _conn.commit()
+            if "bias_tee" not in cols:
+                # Bias-tee toggle for RTL-SDR Blog V4/V4L dongles — rtl_tcp
+                # control command 0x0e on hosts running the rtlsdrblog
+                # rtl-sdr fork (see radio.set_dongle_bias_tee)
+                _conn.execute("ALTER TABLE dongles"
+                              " ADD COLUMN bias_tee INTEGER DEFAULT 0")
                 _conn.commit()
             # One-time repair: the pre-explicit-column positional
             # INSERTs wrote the orbcomm flag into added_ts and the

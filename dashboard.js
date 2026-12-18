@@ -42,6 +42,48 @@
         // overlap, the narrowest match wins (e.g. ADS-B inside the aviation
         // navigation band, 70 cm inside 433 ISM).
         const BANDS = [
+            // HF below 24 MHz — reachable only in direct-sampling mode
+            // (the ⚡ checkbox); at 2.4 Msps the waterfall shows 0-2.4 MHz
+            // and higher HF aliases into it (mod 2.4 MHz)
+            { lo: 0.5,     hi: 1.7,    name: 'Medium-wave broadcast (AM)', desc: '531–1602 kHz AM radio, strong at night' },
+            { lo: 1.7,     hi: 1.8,    name: 'Maritime / fixed mobile', desc: 'coastal radio, sparse' },
+            { lo: 1.8,     hi: 2.0,    name: '160 m amateur band', desc: 'ham CW/SSB, NVIS regional' },
+            { lo: 2.0,     hi: 2.3,    name: 'Fixed / maritime mobile', desc: 'utility stations' },
+            { lo: 2.3,     hi: 2.5,    name: '120 m shortwave broadcast', desc: 'tropical AM band' },
+            { lo: 2.5,     hi: 3.2,    name: 'Fixed / maritime / aero', desc: 'coast stations, VOLMET' },
+            { lo: 3.2,     hi: 3.4,    name: '90 m shortwave broadcast', desc: 'tropical AM band' },
+            { lo: 3.4,     hi: 3.9,    name: 'Fixed / maritime mobile', desc: 'utilities' },
+            { lo: 3.9,     hi: 4.0,    name: '75 m shortwave broadcast', desc: '3.9–4.0 MHz' },
+            { lo: 4.0,     hi: 4.75,   name: 'Fixed / maritime mobile', desc: 'coast stations, RTTY' },
+            { lo: 4.75,    hi: 5.06,   name: '60 m shortwave broadcast', desc: '4.75–5.06 MHz AM' },
+            { lo: 5.06,    hi: 5.9,    name: 'Fixed / maritime / aero', desc: 'utilities, VOLMET' },
+            { lo: 5.9,     hi: 6.2,    name: '49 m shortwave broadcast', desc: '5.9–6.2 MHz, strong in the evenings' },
+            { lo: 6.2,     hi: 6.4,    name: '43 m pirate radio', desc: 'unlicensed AM/USB broadcasts (~6.2–6.4, also 6.9 USB)' },
+            { lo: 6.4,     hi: 7.0,    name: 'Fixed / maritime / aero', desc: 'coast stations, VOLMET' },
+            { lo: 7.0,     hi: 7.3,    name: '40 m amateur band', desc: 'ham SSB/CW/digital, busy; pirates on 6.9 USB nearby' },
+            { lo: 7.3,     hi: 7.85,   name: '41 m shortwave broadcast', desc: '7.45–7.85 MHz AM' },
+            { lo: 7.85,    hi: 9.4,    name: 'Fixed / maritime / aero', desc: 'utilities' },
+            { lo: 9.4,     hi: 9.9,    name: '31 m shortwave broadcast', desc: '9.4–9.9 MHz' },
+            { lo: 9.9,     hi: 10.15,  name: 'Maritime + 30 m amateur', desc: '10.1–10.15 MHz ham CW/digital' },
+            { lo: 10.15,   hi: 11.6,   name: 'Fixed / maritime / aero', desc: 'utilities' },
+            { lo: 11.6,    hi: 12.1,   name: '25 m shortwave broadcast', desc: '11.6–12.1 MHz' },
+            { lo: 12.1,    hi: 13.57,  name: 'Fixed / maritime / aero', desc: 'utilities, VOLMET' },
+            { lo: 13.57,   hi: 13.87,  name: 'ISM 13.56 MHz', desc: 'industrial/scientific, RFID' },
+            { lo: 13.87,   hi: 14.0,   name: 'Fixed / maritime', desc: 'utilities' },
+            { lo: 14.0,    hi: 14.35,  name: '20 m amateur band', desc: 'the DX band — ham SSB/CW, daytime' },
+            { lo: 14.35,   hi: 15.1,   name: 'Fixed / maritime / aero', desc: 'utilities' },
+            { lo: 15.1,    hi: 15.8,   name: '19 m shortwave broadcast', desc: '15.1–15.8 MHz' },
+            { lo: 15.8,    hi: 16.4,   name: 'Fixed / maritime', desc: 'utilities' },
+            { lo: 16.4,    hi: 17.48,  name: 'Fixed / maritime / aero', desc: 'VOLMET, coast stations' },
+            { lo: 17.48,   hi: 17.9,   name: '16 m shortwave broadcast', desc: '17.48–17.9 MHz' },
+            { lo: 17.9,    hi: 18.068, name: 'Fixed / maritime', desc: 'utilities' },
+            { lo: 18.068,  hi: 18.168, name: '17 m amateur band', desc: 'ham SSB/CW' },
+            { lo: 18.168,  hi: 19.68,  name: 'Fixed / maritime / aero', desc: 'utilities; 18.9–19.02 broadcast' },
+            { lo: 19.68,   hi: 21.0,   name: 'Fixed / maritime', desc: '19.68–19.8 MHz broadcast' },
+            { lo: 21.0,    hi: 21.45,  name: '15 m amateur band', desc: 'ham SSB/CW, DX daytime' },
+            { lo: 21.45,   hi: 21.85,  name: '13 m shortwave broadcast', desc: '21.45–21.85 MHz' },
+            { lo: 21.85,   hi: 24.0,   name: 'Fixed / maritime / aero', desc: 'utilities' },
+            { lo: 24.89,   hi: 24.99,  name: '12 m amateur band', desc: 'ham, sparse' },
             { lo: 24,      hi: 26.965,  name: 'Short-range devices', desc: 'below CB, sparse use' },
             { lo: 26.965,  hi: 27.405,  name: 'CB radio (citizens band)', desc: 'AM/FM, 40 channels, truckers & hobby' },
             { lo: 27.405,  hi: 28,      name: 'Short-range devices', desc: 'ISM fringe' },
@@ -104,6 +146,9 @@
         // "Auto" hands control back to the scheduler.
         const BAND_PRESETS = [
             { label: '🛰 Auto — satellite tracking', f: 'auto' },
+            { label: '🌊 HF 40 m FT8 → 7.074 MHz', f: 7.074 },
+            { label: '🌊 HF 20 m FT8 → 14.074 MHz', f: 14.074 },
+            { label: '🌊 HF 31 m shortwave broadcast → 9.7 MHz', f: 9.7 },
             { label: '📻 FM broadcast radio → 98.0 MHz', f: 98.0 },
             { label: '🚒 BOS 4 m fire/police (analog) → 85.5 MHz', f: 85.5 },
             { label: '✈ Airband voice AM (guard) → 121.5 MHz', f: 121.5 },
@@ -181,10 +226,8 @@
             return 50 + ((khz - (b.zoomOffKHz || 0)) / (span / 2)) * 50;
         }
         function clearWfCanvas(b) {
-            // zoom changes the row geometry — the accumulated history would
-            // be torn, so the waterfall restarts empty
-            b.wfCtx.fillStyle = '#000';
-            b.wfCtx.fillRect(0, 0, WF_WIDTH, WF_HEIGHT);
+            if (wfPainter) wfPainter.postMessage({type: 'clear', id: b.serial});
+            else { b.wfCtx.fillStyle = '#000'; b.wfCtx.fillRect(0, 0, WF_WIDTH, WF_HEIGHT); }
             b.specCtx.fillStyle = '#000';
             b.specCtx.fillRect(0, 0, WF_WIDTH, SPEC_HEIGHT);
             if (b.timeCtx) { b.timeCtx.fillStyle = '#000'; b.timeCtx.fillRect(0, 0, 54, WF_HEIGHT); }
@@ -204,7 +247,7 @@
         // SDR#-style right sidebar: Zoom / Contrast / Range / Offset
         // sliders, persisted per dongle id in localStorage, + a reset view
         // button. Zoom mirrors the Ctrl+wheel zoom (both recenter); the dB
-        // controls drive mapDbRow/drawSpectrum and take effect on the whole
+        // controls drive the row paint (dbToLevel) and drawSpectrum and take effect on the whole
         // retained history via replayWaterfall.
         function buildWfControls(b, meta) {
             let saved = {};
@@ -247,22 +290,22 @@
                 v => zVal(v).toFixed(1) + '\u00d7', v => {
                     b.zoom = zVal(v); b.zoomOffKHz = 0;   // recenter on zoom
                     updateZoomBadge(b); updateFreqLabels(lastSharedMHz);
-                    replayWaterfall(b);
+                    scheduleReplay(b);
                     if (wfOverlayOn) drawWfOverlay();
                 });
             b.syncZoomSlider = () => { zctl.inp.value = zRaw(b.zoom || 1); zctl.upd(); };
             mk('Contrast', 0.3, 3, 0.05, b.dbContrast, v => v.toFixed(2),
-                v => { b.dbContrast = v; save(); replayWaterfall(b); });
+                v => { b.dbContrast = v; save(); scheduleReplay(b); });
             mk('Range', 10, 120, 5, b.dbRange, v => v.toFixed(0) + ' dB',
-                v => { b.dbRange = v; save(); replayWaterfall(b); });
+                v => { b.dbRange = v; save(); scheduleReplay(b); });
             mk('Offset', -140, 0, 1, b.dbOffset, v => v.toFixed(0) + ' dB',
-                v => { b.dbOffset = v; save(); replayWaterfall(b); });
+                v => { b.dbOffset = v; save(); scheduleReplay(b); });
             const tVal = v => Math.min(WF_TIME_MAX, Math.max(WF_TIME_MIN,
                 Math.round(WF_TIME_MIN * Math.pow(2, v / 100 * Math.log2(WF_TIME_MAX / WF_TIME_MIN)))));
             const tRaw = t => Math.round(Math.log2(t / WF_TIME_MIN) / Math.log2(WF_TIME_MAX / WF_TIME_MIN) * 100);
             mk('Time', 0, 100, 1, tRaw(b.tRangeSec || WF_TIME_DEFAULT),
                 v => { const t = tVal(v); return t < 60 ? t + ' s' : (t / 60).toFixed(1) + ' min'; },
-                v => { b.tRangeSec = tVal(v); save(); replayWaterfall(b); });
+                v => { b.tRangeSec = tVal(v); save(); scheduleReplay(b); });
             const rst = document.createElement('button');
             rst.textContent = 'Reset view';
             rst.onclick = () => {
@@ -272,7 +315,7 @@
                 save();
                 updateZoomBadge(b); updateFreqLabels(lastSharedMHz);
                 el.replaceWith(buildWfControls(b, meta));
-                replayWaterfall(b);
+                scheduleReplay(b);
                 if (wfOverlayOn) drawWfOverlay();
             };
             el.appendChild(rst);
@@ -298,13 +341,22 @@
             // Name, source and tuned frequency live on the control card —
             // the head carries only the dongle number + connection LED
             title.textContent = `Dongle ${meta.index}${meta.primary ? ' ★' : ''}`;
+            // Options-card toggle: hides just this dongle's control card
+            // so its waterfall spans the full width (the ▾ button hides
+            // the whole block). State persists per dongle; narrow screens
+            // start collapsed — see dongleCardCollapsed.
+            const cardBtn = document.createElement('button');
+            cardBtn.className = 'wf-collapse-btn wf-card-btn';
+            cardBtn.textContent = '⚙';
+            cardBtn.title = 'Hide/show this dongle\'s options card — the waterfall goes full width';
+            cardBtn.onclick = () => toggleDongleCardCollapse(meta.id);
+            cardBtn.style.marginLeft = 'auto';
             const collapseBtn = document.createElement('button');
             collapseBtn.className = 'wf-collapse-btn';
             collapseBtn.textContent = '▾';
             collapseBtn.title = 'Collapse/expand this dongle (waterfall + card)';
             collapseBtn.onclick = () => toggleDongleCollapse(meta.id);
-            collapseBtn.style.marginLeft = 'auto';
-            head.appendChild(led); head.appendChild(title); head.appendChild(collapseBtn);
+            head.appendChild(led); head.appendChild(title); head.appendChild(cardBtn); head.appendChild(collapseBtn);
             // Row: time gutter | waterfall+spectrum column. The overlays
             // (features, hover, highlight) sit inside the column only, so
             // the hover/click frequency mapping stays relative to the
@@ -356,9 +408,17 @@
             // drawImage(canvas, 0, 1) — the classic source of fixed
             // flickering raster lines on some GPU/driver stacks,
             // while the backing store reads back clean
-            const wfCtx0 = wfCanvas.getContext('2d');
-            wfCtx0.fillStyle = '#000';
-            wfCtx0.fillRect(0, 0, WF_WIDTH, WF_HEIGHT);
+            const wfCtx0 = wfPainter ? null : wfCanvas.getContext('2d');
+            if (wfPainter) {
+                // the paint thread owns the visible canvas: transfer its
+                // control, then blacken it there (the init also registers
+                // the block for all future row/put messages)
+                const off = wfCanvas.transferControlToOffscreen();
+                wfPainter.postMessage({type: 'init', id: meta.id, canvas: off}, [off]);
+            } else {
+                wfCtx0.fillStyle = '#000';
+                wfCtx0.fillRect(0, 0, WF_WIDTH, WF_HEIGHT);
+            }
             const wfBuf = document.createElement('canvas');
             wfBuf.width = WF_WIDTH; wfBuf.height = WF_HEIGHT;
             const timeBuf = document.createElement('canvas');
@@ -425,6 +485,20 @@
             const wfPart = document.createElement('div');
             wfPart.className = 'dongle-block-wf';
             wfPart.appendChild(row); wfPart.appendChild(labels);
+            // In the ADS-B role the waterfall is replaced by the live
+            // aircraft map (same data as the /adsb page) — readsb owns
+            // the dongle's IQ, so no waterfall rows flow anyway
+            const mapWrap = document.createElement('div');
+            mapWrap.className = 'adsb-minimap';
+            mapWrap.style.cssText = 'display:none;position:relative;height:' + WF_HEIGHT + 'px;background:#000;border:1px solid #0f3460;border-radius:4px;overflow:hidden;';
+            const mapBar = document.createElement('div');
+            mapBar.style.cssText = 'position:absolute;top:0;left:0;right:0;z-index:500;display:flex;justify-content:space-between;padding:2px 6px;background:rgba(0,0,0,0.65);color:#a8b8d8;font-size:0.75em;pointer-events:none;';
+            mapBar.innerHTML = '<span id="adsb-mini-stats-' + meta.id + '">✈️ ADS-B live map</span><a href="/adsb" style="pointer-events:auto;color:#4da6ff;text-decoration:none;">→ full page</a>';
+            mapWrap.appendChild(mapBar);
+            const mapEl = document.createElement('div');
+            mapEl.style.cssText = 'position:absolute;top:0;left:0;right:0;bottom:0;';
+            mapWrap.appendChild(mapEl);
+            wfPart.appendChild(mapWrap);
             // The dongle control card is created into this holder — waterfall
             // and controls form ONE container, collapsed together
             const cardHolder = document.createElement('div');
@@ -435,37 +509,187 @@
             block.appendChild(head); block.appendChild(body);
             list.appendChild(block);
             b = wfBlocks[idx] = {
-                wfCtx: wfCanvas.getContext('2d'),
+                wfCtx: wfPainter ? null : wfCanvas.getContext('2d'),
                 specCtx: specCanvas.getContext('2d'),
                 timeCtx, dbScaleCtx, overlay, hover, title, led, selHl, selLbl,
                 wfBufCtx: wfBuf.getContext('2d'), timeBufCtx: timeBuf.getContext('2d'),
-                block, collapseBtn, cardHolder, freqLabels,
+                block, collapseBtn, cardBtn, cardHolder, freqLabels,
+                wfPart, rowEl: row, labelsEl: labels, mapWrap, mapEl,
+                mapOn: false,
                 serial: meta.id, centerMHz: null,
                 zoom: 1, zoomOffKHz: 0, recHl: hl, zoomBadge, satLine, satLineLbl,
                 // dB spectrum state: ring of recent int16 dB*10 rows,
                 // newest row, the SDR#-style control values, and the
                 // time-range decimation state (pxCarry/accSum/accN;
                 // rowTs feeds the row-rate estimate)
-                dbRing: [], dbLatest: null, drawPending: 0,
+                dbRing: new Array(DB_RING_CAP), dbRingHead: 0, dbRingCount: 0,
+                dbLatest: null, drawPending: 0,
                 tRangeSec: WF_TIME_DEFAULT, pxCarry: 0,
                 accSum: null, accN: 0, rowTs: [],
             };
+            // Reusable 1-px-high RGBA row the paint loop writes into
+            // (one putImageData per pixel row); the alpha channel is
+            // preset once — the loop only writes RGB
+            b.rowImg = new ImageData(WF_WIDTH, 1);
+            for (let x = 3; x < WF_WIDTH * 4; x += 4) b.rowImg.data[x] = 255;
             controls.replaceWith(buildWfControls(b, meta));
             drawDbScale(b);   // initial paint before the first row arrives
             wireWfInteractions(b, wrap, wfCanvas, meta);
             zoomBadge.onclick = ev => {
                 ev.stopPropagation();
                 b.zoom = 1; b.zoomOffKHz = 0;
-                replayWaterfall(b);
+                scheduleReplay(b);
                 updateZoomBadge(b);
                 if (b.syncZoomSlider) b.syncZoomSlider();
                 updateFreqLabels(lastSharedMHz);
                 if (wfOverlayOn) drawWfOverlay();
             };
             applyDongleCollapse(meta.id);
+            applyDongleCardCollapse(meta.id);
             if (wfOverlayOn) { overlay.style.display = 'block'; drawWfOverlay(); }
             return b;
         }
+
+        // ---------- mini ADS-B map (shown instead of the waterfall) ----------
+        // A dongle in the ADS-B role gets the live aircraft map from the
+        // /adsb page embedded in its waterfall block (readsb owns the
+        // dongle's IQ when it is readsb-fed, so no waterfall flows).
+        let leafletPromise = null;   // per-block state lives on b.miniMap/b.miniMarkers/b.miniFitted
+        function loadLeaflet() {
+            if (window.L) return Promise.resolve(true);
+            if (!leafletPromise) {
+                leafletPromise = new Promise(res => {
+                    const css = document.createElement('link');
+                    css.rel = 'stylesheet';
+                    css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+                    document.head.appendChild(css);
+                    const s = document.createElement('script');
+                    s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+                    s.onload = () => res(true);
+                    s.onerror = () => res(false);
+                    document.head.appendChild(s);
+                });
+            }
+            return leafletPromise;
+        }
+        function flagEmoji(code) {
+            if (!code || code.length !== 2) return '';
+            return String.fromCodePoint(...code.toUpperCase().split('').map(c => 127397 + c.charCodeAt(0)));
+        }
+        function escHtml(s) {
+            return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+        // Marker color: airborne planes get a continuous altitude gradient —
+        // orange at low altitude through to violet at very high altitude;
+        // on the ground is grey; military is red and blinks (CSS class 'mil').
+        function miniAdsbAltColor(a) {
+            if (a.onground) return '#888888';
+            const alt = a.alt_ft;
+            if (alt === undefined || alt === null) return '#f39c12';
+            const t = Math.min(1, Math.max(0, alt / 45000));   // 0..45k ft
+            const hue = 30 + (270 - 30) * t;                    // orange -> violet
+            return 'hsl(' + Math.round(hue) + ', 85%, 55%)';
+        }
+        function miniPlaneIcon(a) {
+            const rot = (a.track_deg !== undefined && a.track_deg !== null) ? a.track_deg : 0;
+            const color = miniAdsbAltColor(a);
+            const shape = '<svg width="20" height="20" viewBox="0 0 24 24">'
+                + '<path d="M12 1 L14 9 L21 12 L14 14.5 L14 19 L12 23 L10 19 L10 14.5 L3 12 L10 9 Z"'
+                + ' fill="' + color + '" stroke="#10131f" stroke-width="0.8"/></svg>';
+            return L.divIcon({
+                className: '',
+                iconSize: [26, 26],
+                iconAnchor: [13, 13],
+                popupAnchor: [0, -11],
+                html: '<div style="transform:rotate(' + rot + 'deg);width:20px;height:20px;'
+                + (a.military ? 'animation:prawn-milblink 1s infinite;' : '') + '">'
+                + shape + '</div>'
+            });
+        }
+        async function applyAdsbMapView(b, d) {
+            const on = !!d.adsb;
+            if (on === b.mapOn) return;
+            b.mapOn = on;
+            b.rowEl.style.display = on ? 'none' : '';
+            b.labelsEl.style.display = on ? 'none' : '';
+            b.mapWrap.style.display = on ? 'block' : 'none';
+            if (on) {
+                const ok = await loadLeaflet();
+                if (!ok || b.mapOn !== true) return;
+                if (!b.miniMap) {
+                    b.miniMap = L.map(b.mapEl, { zoomControl: true }).setView([48.99, 12.09], 5);
+                    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                        maxZoom: 19,
+                        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+                    }).addTo(b.miniMap);
+                    setTimeout(() => b.miniMap && b.miniMap.invalidateSize(), 50);
+                }
+                b.miniMap.invalidateSize();
+            } else if (b.miniMap) {
+                b.miniMap.invalidateSize();
+            }
+        }
+        // refresh the mini map from /adsb.json while any block shows it
+        setInterval(async () => {
+            let any = false, blocks = [];
+            for (const idx in wfBlocks) {
+                const b = wfBlocks[idx];
+                if (b.mapOn && b.miniMap) { any = true; blocks.push(b); }
+            }
+            if (!any) return;
+            let data;
+            try { data = await (await fetch('/adsb.json')).json(); }
+            catch (e) { return; }
+            for (const b of blocks) {
+                if (data.station && !b.stationLayer) {
+                    b.stationLayer = L.layerGroup();
+                    for (let km = 50; km <= 400; km += 50) {
+                        L.circle([data.station.lat, data.station.lon], {
+                            radius: km * 1000, color: '#8a8a8a', weight: 1.5,
+                            dashArray: '4 5', fillColor: '#aaaaaa',
+                            fillOpacity: 0.06, interactive: false
+                        }).addTo(b.stationLayer);
+                    }
+                    L.circleMarker([data.station.lat, data.station.lon], {
+                        radius: 6, color: '#ffffff', weight: 1.5,
+                        fillColor: '#000000', fillOpacity: 1
+                    }).addTo(b.stationLayer);
+                    b.stationLayer.addTo(b.miniMap);
+                }
+                const statsEl = document.getElementById('adsb-mini-stats-' + b.serial);
+                if (statsEl) statsEl.textContent = '✈️ ' + data.aircraft.length + ' aircraft live';
+                const now = Date.now() / 1000;
+                const seen = {};
+                for (const a of data.aircraft) {
+                    if (a.lat === undefined || a.lat === null || a.lon === undefined || a.lon === null) continue;
+                    if (now - (a.last_seen || 0) > 120) continue;
+                    seen[a.icao] = true;
+                    b.miniMarkers = b.miniMarkers || {};
+                    let m = b.miniMarkers[a.icao];
+                    if (!m) {
+                        m = L.marker([a.lat, a.lon], { icon: miniPlaneIcon(a) }).addTo(b.miniMap);
+                        m.bindPopup('<b>' + escHtml(a.callsign || a.icao) + '</b> · ' + escHtml(a.icao)
+                            + (a.country_code ? ' ' + flagEmoji(a.country_code) + ' ' + escHtml(a.country) : '')
+                            + (a.military ? ' · 🪖 military' : '') + '<br>'
+                            + (a.alt_ft != null ? a.alt_ft + ' ft · ' : '')
+                            + (a.speed_kt != null ? a.speed_kt + ' kt · ' : '')
+                            + (a.track_deg != null ? a.track_deg + '°' : ''));
+                        b.miniMarkers[a.icao] = m;
+                    } else {
+                        m.setLatLng([a.lat, a.lon]);
+                        m.setIcon(miniPlaneIcon(a));
+                    }
+                }
+                for (const icao in b.miniMarkers) {
+                    if (!seen[icao]) { b.miniMap.removeLayer(b.miniMarkers[icao]); delete b.miniMarkers[icao]; }
+                }
+                if (!b.miniFitted && Object.keys(seen).length) {
+                    b.miniFitted = true;
+                    const pts = data.aircraft.filter(a => seen[a.icao]).map(a => [a.lat, a.lon]);
+                    if (pts.length) b.miniMap.fitBounds(L.latLngBounds(pts).pad(0.15));
+                }
+            }
+        }, 2000);
 
         // ---------- Per-dongle collapse (waterfall + sidebar card) ----------
         // One toggle on the waterfall head hides both the dongle's waterfall
@@ -486,6 +710,33 @@
             try { localStorage.setItem('dongle-collapsed-' + serial, dongleCollapsed(serial) ? '0' : '1'); }
             catch (e) {}
             applyDongleCollapse(serial);
+            if (wfOverlayOn) drawWfOverlay();
+        }
+
+        // ---------- Per-dongle options-card collapse ----------
+        // Independent of the block collapse above: hiding the control
+        // card lets its waterfall span the full width. State persists
+        // per dongle serial; narrow screens start collapsed so the
+        // waterfall keeps the full width on mobile devices (the same
+        // default initPanels applies to the System Status panel).
+        function dongleCardCollapsed(serial) {
+            let v = null;
+            try { v = localStorage.getItem('dongle-card-collapsed-' + serial); } catch (e) {}
+            return v === '1' || (v === null && window.innerWidth < 860);
+        }
+        function applyDongleCardCollapse(serial) {
+            const b = wfBlocks[serial];
+            if (!b) return;
+            const collapsed = dongleCardCollapsed(serial);
+            b.cardHolder.style.display = collapsed ? 'none' : '';
+            b.cardBtn.classList.toggle('collapsed', collapsed);
+        }
+        function toggleDongleCardCollapse(serial) {
+            try {
+                localStorage.setItem('dongle-card-collapsed-' + serial,
+                    dongleCardCollapsed(serial) ? '0' : '1');
+            } catch (e) {}
+            applyDongleCardCollapse(serial);
             if (wfOverlayOn) drawWfOverlay();
         }
 
@@ -623,7 +874,7 @@
                 newOff = Math.min(maxOff, Math.max(-maxOff, newOff));
                 b.zoom = newZoom;
                 b.zoomOffKHz = newOff;
-                replayWaterfall(b);
+                scheduleReplay(b);
                 updateZoomBadge(b);
                 if (b.syncZoomSlider) b.syncZoomSlider();
                 updateFreqLabels(lastSharedMHz);
@@ -748,6 +999,20 @@
             return [Math.round(r), Math.round(g), Math.round(b)];
         }
 
+        // The palette as a 256-entry RGBA lookup table, evaluated once.
+        // The per-row paint below writes straight into an ImageData row
+        // through this LUT — the old loop called magnitudeToColor per
+        // pixel and painted 512 individual fillRects, each with a
+        // freshly parsed rgb() string: 30k+ string parses and fill calls
+        // per second per dongle, the main reason the waterfall was
+        // sluggish, worst on mobile CPUs.
+        const WF_PALETTE = new Uint8ClampedArray(256 * 4);
+        for (let i = 0; i < 256; i++) {
+            const [r, g, bl] = magnitudeToColor(i);
+            WF_PALETTE[i * 4] = r; WF_PALETTE[i * 4 + 1] = g;
+            WF_PALETTE[i * 4 + 2] = bl; WF_PALETTE[i * 4 + 3] = 255;
+        }
+
         // dB -> 0..255 palette level with the SDR#-style controls:
         // Offset = the dB level at palette bottom... see the sliders in the
         // block's right sidebar. db10 = dB*10 (int16 off the wire).
@@ -757,22 +1022,18 @@
             if (b.dbContrast !== 1) t = Math.pow(t, b.dbContrast);
             return t * 255;
         }
-        function mapDbRow(b, dbRow) {
-            const out = new Uint8ClampedArray(512);
-            for (let i = 0; i < 512; i++) out[i] = dbToLevel(b, dbRow[i]);
-            return out;
-        }
-        // Fallback (polling) rows are per-row normalized 0..255 with no
-        // absolute level. Converting them to a FIXED pseudo-dB scale
-        // (0..255 -> -130..-30 dBFS) gives every control real meaning on
-        // the degraded path - the previous mapping defined the pseudo-dB
-        // window RELATIVE to the controls, which made Offset (and Range)
-        // algebraically cancel themselves. The absolute anchors are a
-        // fabrication, but a consistent one: peaks read ~-30 dBFS.
-        function normToDb(norm) {
+        // Waterfall rows arrive as LINEAR magnitudes (uint16, |X|*2;
+        // clipping starts at |X| = 32767, far above any real signal).
+        // Convert to dBFS*10 here in the browser — the per-bin log10
+        // stays off the server.
+        const LIN_FULLSCALE = 31.875 * 512;   // dBFS reference (0.25*FFT*2)
+        function linToDb(lin) {
             const out = new Int16Array(512);
-            for (let i = 0; i < 512; i++)
-                out[i] = Math.round(((norm[i] / 255) * 100 - 130) * 10);
+            for (let i = 0; i < 512; i++) {
+                const mag = lin[i] / 2;
+                out[i] = Math.round(20 * Math.log10(Math.max(mag, 1e-6)
+                                                   / LIN_FULLSCALE) * 10);
+            }
             return out;
         }
         // srcBin: the visible slice of the 512-bin row is stretched across
@@ -792,21 +1053,44 @@
                 return s < 0 ? 0 : (s >= 512 ? 511 : s);
             };
         }
-        function drawWaterfall(b, mappedRow, dbRow) {
-            if (!mappedRow) return;
-            // scroll one row down via the offscreen buffer: still all
-            // GPU-side (no getImageData/putImageData readback), but
-            // never self-referential — drawing a canvas onto itself
-            // rasterizes with stale-tile seams on some GPU stacks
-            // (fixed flickering lines that the backing store never
-            // shows)
-            b.wfBufCtx.drawImage(b.wfCtx.canvas, 0, 0);
-            b.wfCtx.drawImage(b.wfBufCtx.canvas, 0, 1);
-            const srcBin = wfSrcBin(b);
+        // Paint ONE pixel row at the waterfall top: scroll the canvas
+        // down via the offscreen buffer, then write the new row as a
+        // single ImageData strip (dB -> palette level -> LUT). srcBin is
+        // the zoom mapping, computed once per frame by the caller. The
+        // spectrum pane is NOT redrawn here — callers draw it once per
+        // frame with the newest row.
+        // Dedicated waterfall paint thread: when Workers + OffscreenCanvas
+        // are available, each block's canvas control is transferred into
+        // wf-worker.js and the main thread only ships finished RGBA rows;
+        // without them the same rows paint inline via b.wfCtx below.
+        let wfPainter = null;
+        if (typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
+            try { wfPainter = new Worker('wf-worker.js'); } catch (e) {}
+        }
+        // Route one finished RGBA frame to the paint worker — or put it
+        // directly on the fallback path. The buffer is CLONED, never
+        // transferred: the caller keeps painting into the same ImageData.
+        function wfPut(b, img) {
+            if (wfPainter) wfPainter.postMessage({type: 'put', id: b.serial, buf: img.data.buffer, h: img.height});
+            else b.wfCtx.putImageData(img, 0, 0);
+        }
+        function drawWaterfall(b, dbRow, srcBin) {
+            // LUT-map the dB row into the reusable strip, then ship the
+            // finished row: the paint thread scrolls + composites off the
+            // main thread; the inline fallback putImageData's directly.
+            const d = b.rowImg.data, pal = WF_PALETTE;
             for (let x = 0; x < WF_WIDTH; x++) {
-                const [r, g, b2] = magnitudeToColor(mappedRow[srcBin(x)]);
-                b.wfCtx.fillStyle = `rgb(${r},${g},${b2})`;
-                b.wfCtx.fillRect(x, 0, 1, 1);
+                const li = (dbToLevel(b, dbRow[srcBin(x)]) + 0.5) | 0;
+                const o = x * 4, p = li * 4;
+                d[o] = pal[p]; d[o + 1] = pal[p + 1]; d[o + 2] = pal[p + 2];
+            }
+            if (wfPainter) {
+                wfPainter.postMessage({type: 'row', id: b.serial, buf: b.rowImg.data.buffer});
+            } else {
+                // inline fallback: scroll via the buffer, then put the row
+                b.wfBufCtx.drawImage(b.wfCtx.canvas, 0, 0);
+                b.wfCtx.drawImage(b.wfBufCtx.canvas, 0, 1);
+                b.wfCtx.putImageData(b.rowImg, 0, 0);
             }
             // Time gutter: scroll in lockstep; timestamp by wall clock (the
             // row rate varies with the capture rate / feed rate)
@@ -822,7 +1106,6 @@
                     b.timeCtx.fillText(new Date().toTimeString().slice(0, 8), 2, 1);
                 }
             }
-            drawSpectrum(b, dbRow, mappedRow, srcBin);
         }
         // dB scale gutter left of the spectrum pane (mirrors the time
         // gutter left of the waterfall): the dB numbers moved out of the
@@ -859,7 +1142,7 @@
         // SDR#-style spectrum pane: dBFS Y axis scaled by the same
         // offset/range view as the waterfall palette, grid + trace + the
         // green tuning line at the tracked center
-        function drawSpectrum(b, dbRow, mappedRow, srcBin) {
+        function drawSpectrum(b, dbRow, srcBin) {
             const ctx = b.specCtx;
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, WF_WIDTH, SPEC_HEIGHT);
@@ -917,19 +1200,20 @@
         // [type=1][u16be id_len][id utf8][512 x int16le dB*10]. The client
         // sets its own row rate with a text frame ('rate=60'). Whenever the
         // socket is not open, fetchWaterfall falls back to the
-        // /waterfall.json polling (normalized rows -> normToDb).
-        // One retained INPUT row: { db: Int16Array | null, norm: array | null }
-        // - dB rows off the WebSocket, normalized rows off the polling
-        // fallback. The ring keeps the raw input (NOT the mapped palette
-        // levels), so every control or zoom change can re-map the whole
-        // retained history via replayWaterfall - on both feed paths.
+        // One retained INPUT row: { db: Int16Array } - linear rows
+        // converted to dB at ingest (WebSocket binary and the
+        // /waterfall.json polling fallback alike). The ring keeps the
+        // dB input (NOT the mapped palette levels), so every control or
+        // zoom change can re-map the retained history via replayWaterfall.
         function wfRowIn(b, entry) {
-            if (!entry.db && entry.norm) entry.db = normToDb(entry.norm);
+            entry.receivedAt = Date.now();
             b.rowTs.push(performance.now());
             if (b.rowTs.length > 240) b.rowTs.shift();
-            b.dbRing.push(entry);
-            if (b.dbRing.length > DB_RING_CAP) b.dbRing.shift();
+            b.dbRing[b.dbRingHead] = entry;
+            b.dbRingHead = (b.dbRingHead + 1) % DB_RING_CAP;
+            b.dbRingCount = Math.min(DB_RING_CAP, b.dbRingCount + 1);
             b.dbLatest = entry;
+            if (document.hidden) return;
             // Time-range decimation: the canvas height is fixed and the
             // Time slider sets the covered span, so every incoming row
             // advances pxPerRow pixel rows — rows landing in the same
@@ -943,18 +1227,27 @@
                 b.drawPending = requestAnimationFrame(() => {
                     b.drawPending = 0;
                     let n = Math.floor(b.pxCarry);
-                    if (n <= 0) return;
+                    if (n <= 0 || !b.accN) return;
                     b.pxCarry -= n;
                     if (n > WF_HEIGHT) n = WF_HEIGHT;
                     const mean = new Int16Array(512);
                     for (let i = 0; i < 512; i++) mean[i] = Math.round(b.accSum[i] / b.accN);
                     b.accSum.fill(0); b.accN = 0;
-                    const mapped = mapDbRow(b, mean);
-                    for (let k = 0; k < n; k++) drawWaterfall(b, mapped, mean);
+                    // one zoom mapping + one spectrum redraw per frame,
+                    // not per pixel row (n rows share this mean)
+                    const srcBin = wfSrcBin(b);
+                    for (let k = 0; k < n; k++) drawWaterfall(b, mean, srcBin);
+                    drawSpectrum(b, mean, srcBin);
                 });
             }
         }
         let wfSocket = null, wfWsBackoff = 5000;
+        const wfDecoder = new TextDecoder();
+        // Narrow screens get half the row rate (see connectWaterfallWS);
+        // the resize listener below re-negotiates when the breakpoint
+        // is crossed while the socket is live
+        let wfNarrow = window.innerWidth < 860;
+        function wfWsRate() { return wfNarrow ? 30 : 60; }
         function wfWsLive() { return wfSocket && wfSocket.readyState === 1; }
         function connectWaterfallWS() {
             try {
@@ -969,7 +1262,10 @@
                 ws.onopen = () => {
                     wfWsBackoff = 5000;   // reset after a good run
                     try {
-                        ws.send('rate=60');
+                        // 30 rows/s on narrow screens: the paint load
+                        // halves with the rate and the default 5 s time
+                        // range still fills at 2 px/row
+                        ws.send('rate=' + wfWsRate());
                         ws.send('sub=dongles,status,passes,track,ais,orbcomm,aprs,power,recordings');
                     } catch (e) {}
                 };
@@ -981,11 +1277,11 @@
                     if (u[0] === 2) {
                         // JSON topic push: [type=2][u16be topic_len][topic][json]
                         if (u.length < 3 + nlen) return;
-                        const topic = new TextDecoder().decode(u.subarray(3, 3 + nlen));
+                        const topic = wfDecoder.decode(u.subarray(3, 3 + nlen));
                         const apply = WS_TOPICS[topic];
                         if (!apply) return;
                         try {
-                            apply(JSON.parse(new TextDecoder().decode(u.subarray(3 + nlen))));
+                            apply(JSON.parse(wfDecoder.decode(u.subarray(3 + nlen))));
                         } catch (e) { console.error('WS topic ' + topic + ' failed:', e); }
                         return;
                     }
@@ -996,7 +1292,7 @@
                         // the rows exactly like the signal itself. Baked
                         // pixels do not survive a zoom/contrast replay.
                         if (u.length < 3 + nlen + 2) return;
-                        const did = new TextDecoder().decode(u.subarray(3, 3 + nlen));
+                        const did = wfDecoder.decode(u.subarray(3, 3 + nlen));
                         const b = wfBlocks[did];
                         if (!b) return;
                         const mk = new Int16Array(ev.data.slice(3 + nlen))[0] / 10;
@@ -1007,20 +1303,24 @@
                         const w = Math.max(2, Math.abs(x2 - x1));
                         const x0 = Math.max(0, xa);
                         if (x0 >= WF_WIDTH || xa + w <= 0) return;
-                        b.wfCtx.fillStyle = 'rgba(231, 76, 60, 0.95)';
-                        b.wfCtx.fillRect(x0, 0,
-                            Math.min(WF_WIDTH, xa + w) - x0, 3);
+                        if (wfPainter) wfPainter.postMessage({type: 'mark', id: did, x0, w});
+                        else {
+                            b.wfCtx.fillStyle = 'rgba(231, 76, 60, 0.95)';
+                            b.wfCtx.fillRect(x0, 0,
+                                Math.min(WF_WIDTH, xa + w) - x0, 3);
+                        }
                         return;
                     }
                     if (u[0] !== 1) return;
                     if (u.length < 3 + nlen + 1024) return;
-                    const did = new TextDecoder().decode(u.subarray(3, 3 + nlen));
+                    const did = wfDecoder.decode(u.subarray(3, 3 + nlen));
                     const b = wfBlocks[did];
                     if (!b) return;
-                    // slice(): the payload offset is byte-aligned, Int16Array
-                    // needs an aligned buffer - the copy also detaches it
-                    const row = new Int16Array(ev.data.slice(3 + nlen));
-                    wfRowIn(b, { db: row, norm: null });
+                    // slice(): the payload offset is byte-aligned - the
+                    // copy also detaches it; rows are uint16 linear
+                    // magnitudes, converted to dB in the browser
+                    const row = linToDb(new Uint16Array(ev.data.slice(3 + nlen)));
+                    wfRowIn(b, { db: row });
                 };
                 // back off 5 -> 10 -> 20 -> 40 -> 60 s while the socket
                 // stays unavailable (e.g. nginx not proxying it yet -
@@ -1041,9 +1341,15 @@
         // redraw the retained dB history: zoom and dB control changes take
         // effect on the whole waterfall immediately (SDR# behaviour)
         function replayWaterfall(b) {
-            b.wfCtx.fillStyle = '#000';
-            b.wfCtx.fillRect(0, 0, WF_WIDTH, WF_HEIGHT);
-            if (b.timeCtx) { b.timeCtx.fillStyle = '#000'; b.timeCtx.fillRect(0, 0, 54, WF_HEIGHT); }
+            if (b.drawPending) {
+                cancelAnimationFrame(b.drawPending);
+                b.drawPending = 0;
+            }
+            if (b.replayPending) {
+                cancelAnimationFrame(b.replayPending);
+                b.replayPending = 0;
+            }
+            if (!wfPainter) { b.wfCtx.fillStyle = '#000'; b.wfCtx.fillRect(0, 0, WF_WIDTH, WF_HEIGHT); }
             b.lastTickTs = 0;
             drawDbScale(b);
             // restart the live decimator from a clean slate
@@ -1054,11 +1360,22 @@
             // averaged exactly like the live path so old and new lines
             // end up with the same resolution
             const want = Math.max(1, Math.round(estRowsPerSec(b) * (b.tRangeSec || WF_TIME_DEFAULT)));
-            const rows = b.dbRing.slice(-want);
-            const pxPerRow = WF_HEIGHT / Math.max(1, rows.length);
+            const rowCount = Math.min(want, b.dbRingCount);
+            if (!rowCount) return;
+            const first = (b.dbRingHead - rowCount + DB_RING_CAP) % DB_RING_CAP;
+            const oldestTs = b.dbRing[first].receivedAt;
+            const newestTs = b.dbRing[(b.dbRingHead - 1 + DB_RING_CAP) % DB_RING_CAP].receivedAt;
+            const spanMs = Math.max(1, newestTs - oldestTs);
+            const pxPerRow = WF_HEIGHT / rowCount;
             const sum = new Float64Array(512);
-            let n = 0, carry = 0;
-            for (const e of rows) {
+            const image = new ImageData(WF_WIDTH, WF_HEIGHT);
+            const pixels = image.data;
+            for (let i = 3; i < pixels.length; i += 4) pixels[i] = 255;
+            const srcBin = wfSrcBin(b);
+            let n = 0, carry = 0, writeY = WF_HEIGHT - 1;
+            let lastMean = null;
+            for (let row = 0; row < rowCount; row++) {
+                const e = b.dbRing[(first + row) % DB_RING_CAP];
                 for (let i = 0; i < 512; i++) sum[i] += e.db[i];
                 n++;
                 carry += pxPerRow;
@@ -1067,12 +1384,53 @@
                     carry -= k;
                     const mean = new Int16Array(512);
                     for (let i = 0; i < 512; i++) mean[i] = Math.round(sum[i] / n);
-                    const mapped = mapDbRow(b, mean);
-                    for (let j = 0; j < k; j++) drawWaterfall(b, mapped, mean);
+                    lastMean = mean;
+                    for (let j = 0; j < k && writeY >= 0; j++, writeY--) {
+                        for (let x = 0; x < WF_WIDTH; x++) {
+                            const level = (dbToLevel(b, mean[srcBin(x)]) + 0.5) | 0;
+                            const colorOffset = level * 4;
+                            const offset = (writeY * WF_WIDTH + x) * 4;
+                            pixels[offset] = WF_PALETTE[colorOffset];
+                            pixels[offset + 1] = WF_PALETTE[colorOffset + 1];
+                            pixels[offset + 2] = WF_PALETTE[colorOffset + 2];
+                        }
+                    }
                     sum.fill(0); n = 0;
                 }
             }
+            wfPut(b, image);
+            if (lastMean) drawSpectrum(b, lastMean, srcBin);
+
+            if (b.timeCtx) {
+                const ctx = b.timeCtx;
+                ctx.fillStyle = '#000';
+                ctx.fillRect(0, 0, 54, WF_HEIGHT);
+                ctx.fillStyle = '#a8b8d8';
+                ctx.font = '11px monospace';
+                ctx.textBaseline = 'top';
+                const tickMs = wfTickSec(b) * 1000;
+                const firstTick = Math.ceil(oldestTs / tickMs) * tickMs;
+                for (let ts = firstTick; ts <= newestTs; ts += tickMs) {
+                    const y = Math.max(0, Math.min(WF_HEIGHT - 12,
+                        (newestTs - ts) / spanMs * WF_HEIGHT));
+                    ctx.fillText(new Date(ts).toTimeString().slice(0, 8), 2, y);
+                }
+            }
         }
+
+        // Replays are coalesced onto the next animation frame while controls are dragged.
+        function scheduleReplay(b) {
+            if (b.replayPending) return;
+            b.replayPending = requestAnimationFrame(() => {
+                b.replayPending = 0;
+                replayWaterfall(b);
+            });
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden)
+                for (const b of Object.values(wfBlocks)) replayWaterfall(b);
+        });
 
         function updateFreqLabels(freqMHz) {
             document.getElementById('wf-freq').textContent = freqMHz.toFixed(3) + ' MHz';
@@ -1209,7 +1567,18 @@
             }
         }
 
-        window.addEventListener('resize', () => { if (wfOverlayOn) drawWfOverlay(); });
+        window.addEventListener('resize', () => {
+            if (wfOverlayOn) drawWfOverlay();
+            // crossing the mobile breakpoint re-negotiates the WebSocket
+            // row rate (30 rows/s narrow, 60 wide — see connectWaterfallWS)
+            const narrow = window.innerWidth < 860;
+            if (narrow !== wfNarrow) {
+                wfNarrow = narrow;
+                if (wfWsLive()) {
+                    try { wfSocket.send('rate=' + wfWsRate()); } catch (e) {}
+                }
+            }
+        });
 
         async function fetchWaterfall() {
             try {
@@ -1233,6 +1602,7 @@
                 }
                 for (const d of dongles) {
                     const b = ensureWfBlock(d);
+                    applyAdsbMapView(b, d);
                     // Frequency axis center for hover/click: the dongle's
                     // manual override if set, else the shared tune frequency
                     // The AIS dongle is parked on 162.000 MHz (both ship
@@ -1241,8 +1611,8 @@
                     // 137.0-138.0 MHz downlink band), the APRS dongle on
                     // 144.8 MHz (145.825 with the ISS checkbox set) —
                     // none follow the shared satellite tune
-                    b.centerMHz = d.ais ? 162.0 : (d.orbcomm ? 137.5 : (d.aprs ? (d.aprs_lasar ? 436.925 : (d.aprs_iss ? 145.825 : 144.8)) : (d.pocsag ? 466.0 : (d.adsb ? 1090.0 : ((d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined)
-                        ? d.manual_frequency_mhz : lastSharedMHz)))));
+                    b.centerMHz = d.ais ? 162.0 : (d.orbcomm ? 137.5 : (d.aprs ? (d.aprs_lasar ? 436.925 : (d.aprs_iss ? 145.825 : 144.8)) : (d.pocsag ? 466.0 : (d.adsb ? 1090.0 : (d.ism ? 433.92 : ((d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined)
+                        ? d.manual_frequency_mhz : (satModeFreqs[d.sat_mode || 'meteor'] || lastSharedMHz)))))));
                     updateDongleCard(d);
                 }
                 // the overlay follows per-dongle geometry (recorded
@@ -1263,7 +1633,7 @@
                     const r = await fetch('/waterfall.json?d=' + encodeURIComponent(idx) + '&last=1');
                     const data = await r.json();
                     if (data.length > 0)
-                        wfRowIn(b, { db: null, norm: data[data.length - 1] });
+                        wfRowIn(b, { db: linToDb(data[data.length - 1]) });
                 } catch(e) {}
             }
         }
@@ -1272,6 +1642,10 @@
         const dongleCards = {};      // serial -> card handles
         const MAX_CARD_POINTS = 300; // ~5 min of signal history at 1 Hz
         let lastSharedMHz = null;    // shared tune frequency (from status.json)
+        // Per-mode park/tune frequencies (from status.json mode_freqs): a
+        // dongle's effective tune follows ITS sat mode's track, not the
+        // shared (summary) one — the two modes can sit on different bands
+        const satModeFreqs = {};     // 'meteor'/'iss' -> MHz
         // Satellite downlink marker target: the ACTIVE pass's frequency, or
         // the next upcoming one when idle (from status.json)
         let satTrackInfo = null;
@@ -1287,12 +1661,16 @@
         function curDongleMHz(serial) {
             const c = dongleCards[serial];
             if (!c || !c.lastD) return null;
+            if (c.lastD.ism) return 433.92;   // ISM dongle is parked on 433.92 MHz
+            if (c.lastD.dab) return c.lastD.dab_freq_mhz || 178.352;   // DAB+ dongle is parked on its block's RF frequency
             if (c.lastD.ais) return 162.0;   // AIS dongle never follows the shared tune
             if (c.lastD.orbcomm) return 137.5;   // Orbcomm dongle is parked on the band center
             if (c.lastD.aprs) return c.lastD.aprs_lasar ? 436.925 : (c.lastD.aprs_iss ? 145.825 : 144.8);     // APRS dongle is parked on the APRS channel (LASAR/ISS checkboxes: 436.925/145.825)
             if (c.lastD.manual_frequency_mhz !== null && c.lastD.manual_frequency_mhz !== undefined)
                 return c.lastD.manual_frequency_mhz;
-            return lastSharedMHz;
+            // satellite tracker: its own sat mode's track (Meteor/ISS),
+            // falling back to the shared summary frequency
+            return satModeFreqs[c.lastD.sat_mode || 'meteor'] || lastSharedMHz;
         }
 
         // A dedicated role (AIS / Orbcomm / APRS / POCSAG) re-shapes a
@@ -1309,37 +1687,62 @@
             if (d.aprs) return 'aprs';
             if (d.pocsag) return 'pocsag';
             if (d.adsb) return 'adsb';
+            if (d.ism) return 'ism';
+            if (d.dab) return 'dab';
             if (d.manual_frequency_mhz !== null && d.manual_frequency_mhz !== undefined) return 'manual';
-            return 'sat';
+            // the single satellite-tracking mode split into two (2026-10-25):
+            // a tracker follows either the Meteor or the ISS track
+            return d.sat_mode === 'iss' ? 'sat_iss' : 'sat_meteor';
         }
         function applyDongleRole(c, d) {
             const role = dongleRole(d);
-            // Manual controls (tuning, bandwidth, scan, demod) live in
-            // Manual mode only — the dedicated roles park the dongle on
-            // their band and auto tracking needs no manual input
+            // Manual controls (tuning, bandwidth, scan) live in Manual
+            // mode only — the dedicated roles park the dongle on their
+            // band and auto tracking needs no manual input. Exception:
+            // the demod selector also serves the dedicated roles (live
+            // listening demod — see live_audio_demod), except DAB whose
+            // audio comes from welle-cli's MP3 streams.
+            const dedicated = role === 'ais' || role === 'orbcomm' || role === 'aprs' || role === 'pocsag' || role === 'adsb' || role === 'ism' || role === 'dab';
             const free = role === 'manual' ? '' : 'none';
             c.tuneRow.style.display = free;
             c.nudgeRow.style.display = free;
+            c.nudgeRow2.style.display = free;
+            c.tuneHint.style.display = free;
+            // the direct-sampling checkbox is pointless on Blog V4/V4L:
+            // they receive HF natively via the upconverter (and direct
+            // sampling yields no signal there) — hide it, HF range stays
+            c.dsRow.style.display = (free === '' && !/Blog V4/.test(d.usb_name || '')) ? '' : 'none';
+            // the bias-tee row exists on Blog V4/V4L dongles only (they
+            // have the hardware); it stays visible in every role — it
+            // powers the antenna/LNA regardless of what is received
+            c.biasRow.style.display = d.bias_tee_supported ? '' : 'none';
             c.bwRow.style.display = free;
             c.scanRow.style.display = free;
             c.scanRow2.style.display = free;
             c.secTune.style.display = free;
-            c.modeRow.style.display = free;
-            c.secMode.style.display = free;
+            const onSat = role === 'sat_meteor' || role === 'sat_iss';
+            // the demod selector also serves the satellite roles: pick the
+            // live-listening demodulation for a pass (FM, USB, ...)
+            const demodCtl = (role === 'manual' || onSat || (dedicated && role !== 'dab')) ? '' : 'none';
+            c.modeRow.style.display = demodCtl;
+            c.secMode.style.display = demodCtl;
             c.secBw.style.display = free;
             c.secScan.style.display = free;
-            // Record (manual raw IQ) and Listen stay available while the
-            // dongle is on satellites or in Manual — pass capture and
-            // live audio are the point there; the decode roles hide both
-            // (APRS keeps its listenable FM audio)
-            c.recBtn.style.display = (role === 'sat' || role === 'manual') ? '' : 'none';
-            c.listenBtn.style.display = (role === 'sat' || role === 'manual' || role === 'aprs') ? '' : 'none';
+            c.recBtn.style.display = (onSat || role === 'manual') ? '' : 'none';
+            c.listenBtn.style.display = (onSat || role === 'manual' || (dedicated && role !== 'dab')) ? '' : 'none';
             // the ISS digipeater checkbox only exists in APRS mode
             c.aprsIssRow.style.display = role === 'aprs' ? 'flex' : 'none';
             c.aprsLasarRow.style.display = role === 'aprs' ? 'flex' : 'none';
+            // the auto-join checkbox matters in the dedicated roles —
+            // and stays visible while the dongle is auto-joined
+            // mid-pass (role flags cleared, auto_sat still set), so it
+            // can be switched off again
+            c.autoSatRow.style.display = (dedicated || d.auto_sat) ? 'flex' : 'none';
             if (c.roleSel._last !== role) { c.roleSel._last = role; c.roleSel.value = role; }
             c.roleLast = role;
-            if ((role === 'ais' || role === 'orbcomm' || role === 'pocsag' || role === 'adsb') && liveAudioOn === d.id) toggleLiveAudio(d.id);
+            // the live-audio stream only drops for DAB (its audio comes
+            // from welle-cli's MP3 streams, not the dongle's demod)
+            if (role === 'dab' && liveAudioOn === d.id) toggleLiveAudio(d.id);
         }
 
         function ensureDongleCard(d) {
@@ -1373,8 +1776,9 @@
             const srcLine = document.createElement('div');
             srcLine.style.cssText = 'font-size:0.75em;color:#888;margin-top:1px;';
             srcLine.textContent = d.id.startsWith('usb:')
-                ? `🔌 USB device ${d.id.slice(4)} on the receiver host · rtl_sdr`
-                : `📡 TCP ${d.label} · rtl_tcp`;
+                ? `🔌 USB device ${d.id.slice(4)} on the receiver host · ${d.tuner || 'rtl_sdr'}`
+                : `📡 TCP ${d.label} · ${d.tuner || 'rtl_tcp'}`;
+            srcLine.title = 'Tuner chip as reported by the rtl_tcp handshake (Blog V4/V4L recognized by USB product string — their R828D/R828S reports as R820T over I2C)';
             const freqLine = document.createElement('div');
             freqLine.style.cssText = 'margin-top:5px;font-size:1.05em;font-weight:bold;color:#53d769;';
             freqLine.textContent = '—';
@@ -1459,8 +1863,16 @@
                 b.style.cssText = 'flex:1;padding:2px 0;background:#0f3460;color:#53d769;border:1px solid #53d769;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
                 return b;
             };
+            // fine steps (SSB/CW signals) + Sync to rejoin the shared tune
             const dMinus = mkNudge('−1 kHz'), dPlus = mkNudge('+1 kHz'), dSync = mkNudge('Sync');
             nudgeRow.appendChild(dMinus); nudgeRow.appendChild(dPlus); nudgeRow.appendChild(dSync);
+            // coarse steps for jumping between signals across the waterfall
+            const nudgeRow2 = document.createElement('div');
+            nudgeRow2.style.cssText = 'display:flex;gap:4px;margin-top:4px;';
+            const dM100 = mkNudge('−100 kHz'), dM10 = mkNudge('−10 kHz'),
+                  dP10 = mkNudge('+10 kHz'), dP100 = mkNudge('+100 kHz');
+            nudgeRow2.appendChild(dM100); nudgeRow2.appendChild(dM10);
+            nudgeRow2.appendChild(dP10); nudgeRow2.appendChild(dP100);
             // Recorded (demod) bandwidth: the IQ low-pass cutoff ahead of
             // the FM demod — what ends up in the WAV and live audio. Auto =
             // mode default (full band on FM broadcast, 22 kHz on satellites)
@@ -1578,6 +1990,7 @@
                 i.type = 'number'; i.step = 'any'; i.min = '24'; i.max = '1766';
                 i.style.cssText = 'flex:1;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.85em;';
                 i.addEventListener('input', () => { i._typedAt = Date.now(); });
+                i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doScanToggle(); } });
                 return i;
             };
             const scanFrom = mkScanInput(); scanFrom.title = 'scan start (MHz)';
@@ -1598,6 +2011,7 @@
             scanStep.title = 'step width in kHz (20-400)';
             scanStep.style.cssText = 'flex:0 0 40px;min-width:0;background:#0f3460;border:1px solid #53d769;color:#e0e0e0;border-radius:3px;padding:2px 4px;font-family:monospace;font-size:0.9em;text-align:center;';
             scanStep.addEventListener('input', () => { scanStep._typedAt = Date.now(); });
+            scanStep.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doScanToggle(); } });
             const scanStepLbl = document.createElement('span');
             scanStepLbl.textContent = 'kHz step';
             scanStepLbl.style.cssText = 'color:#888;flex:0 0 auto;';
@@ -1640,7 +2054,9 @@
             // (the tune then went nowhere and looked dead)
             const doTune = () => {
                 const v = parseFloat(dinput.value);
-                if (isNaN(v)) { toast('Enter a frequency in MHz (24-1766)', true); return; }
+                const ds = !!(c && c.lastD && c.lastD.direct_sample);
+                const hf = ds || /Blog V4/.test((c && c.lastD && c.lastD.usb_name) || '');
+                if (isNaN(v)) { toast('Enter a frequency in MHz (' + (hf ? '0.5-1766 (HF + tuner)' : '24-1766') + ')', true); return; }
                 tuneD(v.toFixed(4))
                     .then(r => r.json())
                     .then(data => {
@@ -1663,6 +2079,113 @@
             dMinus.onclick = () => nudge(-0.001);
             dPlus.onclick = () => nudge(0.001);
             dSync.onclick = () => tuneD('auto');
+            dM100.onclick = () => nudge(-0.1);
+            dM10.onclick = () => nudge(-0.01);
+            dP10.onclick = () => nudge(0.01);
+            dP100.onclick = () => nudge(0.1);
+            // Peak: tune to the strongest bin of the latest waterfall row
+            // inside the current zoom view — the quickest way to jump onto
+            // a signal visible in this dongle's waterfall
+            const peakBtn = document.createElement('button');
+            peakBtn.textContent = '🎯 Peak';
+            peakBtn.title = 'Tune this dongle to the strongest signal in the current waterfall view';
+            peakBtn.style.cssText = 'flex:0 0 auto;padding:2px 8px;background:#0f3460;color:#f39c12;border:1px solid #f39c12;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+            peakBtn.onclick = () => {
+                const b = wfBlocks[sn_t];
+                if (!b || b.centerMHz === null || !b.dbLatest || !b.dbLatest.db) {
+                    toast('No waterfall data yet for this dongle', true);
+                    return;
+                }
+                const srcBin = wfSrcBin(b);
+                let bestX = 0, bestDb = -Infinity;
+                for (let x = 0; x < WF_WIDTH; x++) {
+                    const v = b.dbLatest.db[srcBin(x)];
+                    if (v > bestDb) { bestDb = v; bestX = x; }
+                }
+                const frac = (bestX + 0.5) / WF_WIDTH;
+                const mhz = b.centerMHz + ((b.zoomOffKHz || 0) + (frac - 0.5) * wfSpanKhz(b)) / 1000;
+                dinput.value = mhz.toFixed(4);
+                dinput._typedAt = Date.now();
+                doTune();
+            };
+            tuneRow.appendChild(peakBtn);
+            // discoverability hint for the waterfall's own tuning gestures
+            const tuneHint = document.createElement('div');
+            tuneHint.style.cssText = 'font-size:0.7em;color:#666;margin-top:3px;';
+            tuneHint.textContent = '💡 click the waterfall to tune there · drag across a signal to set frequency + recorded band';
+            // Direct sampling checkbox (manual section): bypasses the
+            // R820T tuner (rtl_tcp cmd 0x09, Q-ADC) so the dongle receives
+            // HF below 24 MHz — the tune field then accepts 0.5-1766 MHz (HF + tuner)
+            // (at 2.4 Msps the baseband spans 0-2.4 MHz, higher HF
+            // aliases into it). Shown in Manual mode only; the checkbox
+            // state mirrors d.direct_sample from dongles.json
+            const dsRow = document.createElement('label');
+            dsRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+            dsRow.title = 'Direct sampling (Q-ADC): the tuner is bypassed and the RTL2832U samples the antenna directly — receive HF below the R820T\'s 24 MHz floor. Tune range becomes 0.5-1766 MHz (below 24 MHz direct, above via the tuner); at 2.4 Msps the waterfall shows 0-2.4 MHz and higher HF aliases into it (mod 2.4 MHz)';
+            const dsBox = document.createElement('input');
+            dsBox.type = 'checkbox';
+            dsBox.style.cssText = 'accent-color:#f39c12;margin-right:6px;';
+            const dsTxt = document.createElement('span');
+            dsTxt.textContent = '⚡ Direct sampling (HF below 24 MHz)';
+            dsRow.appendChild(dsBox); dsRow.appendChild(dsTxt);
+            dsBox.onchange = () => {
+                const on = dsBox.checked;
+                fetch('/direct_sample_dongle?d=' + encodeURIComponent(d.id) + '&on=' + (on ? 1 : 0))
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.success) {
+                            toast(on ? '⚡ Direct sampling ON — HF tunes below 24 MHz use Q-ADC, above 24 MHz the tuner (range 0.5-1766 MHz)'
+                                     : '⚡ Direct sampling OFF — back to the R820T tuner (24-1766 MHz)');
+                        } else {
+                            dsBox.checked = !on;
+                            toast('Direct sampling switch failed: ' + (data.error || 'unknown error'), true);
+                        }
+                    })
+                    .catch(() => { dsBox.checked = !on; toast('Direct sampling switch failed: receiver unreachable', true); });
+            };
+            // Bias-tee checkbox (manual section, Blog V4/V4L dongles
+            // only): powers an LNA / active antenna over the coax via
+            // rtl_tcp command 0x0e (rtlsdrblog fork rtl_tcp on the dongle
+            // host). State mirrors d.bias_tee from dongles.json; the row
+            // only shows for dongles that support it (d.bias_tee_supported)
+            const biasRow = document.createElement('label');
+            biasRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+            biasRow.title = 'Bias tee (RTL-SDR Blog V4/V4L): puts 4.5 V (max 180 mA) on the antenna connector to power an LNA or active antenna. WARNING: do not enable with a DC-short antenna — it can be damaged. A red LED by the SMA port lights when active';
+            const biasBox = document.createElement('input');
+            biasBox.type = 'checkbox';
+            biasBox.style.cssText = 'accent-color:#f39c12;margin-right:6px;';
+            const biasTxt = document.createElement('span');
+            biasTxt.textContent = '🔋 Bias tee (power antenna/LNA)';
+            biasRow.appendChild(biasBox); biasRow.appendChild(biasTxt);
+            biasBox.onchange = () => {
+                const on = biasBox.checked;
+                if (on) {
+                    // Double confirmation before putting 4.5 V on the antenna
+                    // port (V4/V4L bias tee, max 180 mA): a DC-shorted antenna
+                    // without an LNA in line can be damaged (rtl-sdr.com V4L
+                    // guide warning)
+                    const ok1 = confirm('⚠️ Bias tee ON puts 4.5 V (max 180 mA) on the antenna connector.\n\n' +
+                        'Only enable it with an LNA / active antenna connected — a DC-short antenna can be damaged.\n\nProceed?');
+                    const ok2 = ok1 && confirm('⚠️ Really turn the bias tee ON?\n\n' +
+                        'Check again: is the antenna path DC-short safe (LNA or active antenna, not a plain short)?');
+                    if (!ok2) {
+                        biasBox.checked = false;
+                        return;
+                    }
+                }
+                fetch('/bias_dongle?d=' + encodeURIComponent(d.id) + '&on=' + (on ? 1 : 0))
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.success) {
+                            toast(on ? '🔋 Bias tee ON — antenna/LNA powered over the coax'
+                                     : '🔋 Bias tee OFF');
+                        } else {
+                            biasBox.checked = !on;
+                            toast('Bias tee switch failed: ' + (data.error || 'unknown error'), true);
+                        }
+                    })
+                    .catch(() => { biasBox.checked = !on; toast('Bias tee switch failed: receiver unreachable', true); });
+            };
             // Tuning/adjustments infobox (per-dongle correction from the
             // server + the shared offset/gain settings). margin-top:auto
             // pins it (with the Listen button) to the card bottom, against
@@ -1683,7 +2206,8 @@
             const secRec = mkSec('Recording');
             card.appendChild(secRec); card.appendChild(recRow);
             const secTune = mkSec('Tuning');
-            card.appendChild(secTune); card.appendChild(tuneRow); card.appendChild(nudgeRow);
+            card.appendChild(secTune); card.appendChild(tuneRow);
+            card.appendChild(nudgeRow); card.appendChild(nudgeRow2); card.appendChild(tuneHint); card.appendChild(dsRow); card.appendChild(biasRow);
             const secMode = mkSec('Demodulator');
             card.appendChild(secMode); card.appendChild(modeRow);
             const secBw = mkSec('Recorded bandwidth');
@@ -1704,13 +2228,16 @@
             roleSel.style.cssText = 'width:100%;margin-top:4px;background:#0f3460;color:#4da6ff;border:1px solid #4da6ff;border-radius:3px;padding:3px 6px;font-family:monospace;font-size:0.85em;cursor:pointer;';
             roleSel.title = 'What this dongle listens for';
             const ROLE_OPTS = [
-                ['sat',     '🛰 Satellites — auto tracking'],
+                ['sat_meteor', '🛰 Satellites — Meteor tracking'],
+                ['sat_iss',    '🛰 Satellites — ISS tracking'],
                 ['manual',  '📻 Manual — free tuning'],
                 ['ais',     '🚢 AIS — ship traffic'],
                 ['orbcomm', '🛰 Orbcomm — satellite IoT'],
                 ['aprs',    '📡 APRS — packet radio'],
                 ['pocsag',  '📟 POCSAG — paging'],
+                ['ism',     '🌡 ISM — 433 MHz sensors'],
                 ['adsb',    '✈️ ADS-B — aircraft'],
+                ['dab',     '📻 DAB+ — broadcast radio'],
             ];
             for (const [rv, rt] of ROLE_OPTS) {
                 const o = document.createElement('option');
@@ -1720,15 +2247,20 @@
             const ROLE_ENDPOINT = {
                 ais: 'ais_dongle', orbcomm: 'orbcomm_dongle',
                 aprs: 'aprs_dongle', pocsag: 'pocsag_dongle',
-                adsb: 'adsb_dongle',
+                adsb: 'adsb_dongle', ism: 'ism_dongle',
+                dab: 'dab_dongle',
             };
             const ROLE_TOAST = {
+                sat_meteor: '🛰 Meteor tracking — this dongle follows the Meteor-M LRPT passes (137.9 MHz)',
+                sat_iss: '🛰 ISS tracking — this dongle follows the ISS passes (437.55 MHz)',
                 manual: '📻 Manual mode — tune this dongle freely (frequency + bandwidth)',
                 ais: '🚢 Switching this dongle to AIS — ship traffic on 161.975/162.025 MHz',
                 orbcomm: '🛰 Switching this dongle to Orbcomm — satellite IoT downlink on 137.0-138.0 MHz',
                 aprs: '📡 Switching this dongle to APRS — ham packet radio on 144.800 MHz',
                 pocsag: '📟 Switching this dongle to POCSAG — paging channels decoded live',
+                ism: '🌡 Switching this dongle to ISM — 433 MHz sensor telemetry decoded live',
                 adsb: '✈️ Switching this dongle to ADS-B — aircraft on 1090 MHz decoded live',
+                dab: '📻 Switching this dongle to DAB+ — broadcast radio decoded live',
             };
             roleSel.addEventListener('change', () => {
                 const want = roleSel.value;
@@ -1736,7 +2268,7 @@
                 const cur = dongleRole(ld);
                 if (want === cur) return;
                 const id = encodeURIComponent(d.id);
-                const DED = ['ais', 'orbcomm', 'aprs', 'pocsag', 'adsb'];
+                const DED = ['ais', 'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism', 'dab'];
                 // The requests, in order: leaving a dedicated role turns
                 // it off; "Manual" parks the dongle at its current
                 // frequency (detaching it from the scheduler);
@@ -1755,15 +2287,20 @@
                     const f = curDongleMHz(d.id);
                     if (f === null) { toast('Role switch failed: no frequency to park on', true); roleSel.value = cur; return; }
                     urls.push('tune_dongle?d=' + id + '&f=' + f.toFixed(4));
-                } else if (want === 'sat'
-                        && ld.manual_frequency_mhz !== null && ld.manual_frequency_mhz !== undefined) {
-                    urls.push('tune_dongle?d=' + id + '&f=auto');
+                } else if (want.indexOf('sat_') === 0) {
+                    // Meteor/ISS tracking: detach a parked manual override,
+                    // then set the dongle's tracking mode (idempotent —
+                    // switching between the two modes is this one call)
+                    if (ld.manual_frequency_mhz !== null && ld.manual_frequency_mhz !== undefined) {
+                        urls.push('tune_dongle?d=' + id + '&f=auto');
+                    }
+                    urls.push('sat_mode?d=' + id + '&mode=' + want.slice(4));
                 }
                 if (DED.indexOf(want) >= 0) urls.push(ROLE_ENDPOINT[want] + '?d=' + id + '&on=1');
                 const fail = (msg) => { toast('Role switch failed: ' + msg, true); roleSel.value = cur; };
                 const run = (i) => {
                     if (i >= urls.length) {
-                        toast(want === 'sat' ? '🛰 Dongle rejoined satellite tracking' : ROLE_TOAST[want]);
+                        toast(ROLE_TOAST[want] || '🛰 Dongle rejoined satellite tracking');
                         return;
                     }
                     fetch(urls[i])
@@ -1773,6 +2310,37 @@
                 };
                 run(0);
             });
+            // Auto-join checkbox (shown by
+            // applyDongleRole in the dedicated roles): while this dongle
+            // listens for AIS/ADS-B/..., it leaves that role when a
+            // satellite pass starts — tuning to the pass and recording
+            // like any tracker — and returns to the role after set.
+            // The checkbox state itself mirrors d.auto_sat from
+            // dongles.json
+            const autoSatRow = document.createElement('label');
+            autoSatRow.style.cssText = 'display:none;align-items:center;width:100%;margin-top:4px;padding:3px 10px;background:#0f2233;color:#a8b8d8;border:1px solid #1a3a5c;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.82em;box-sizing:border-box;';
+            autoSatRow.title = 'Join satellite passes automatically: while this dongle listens in a dedicated role (AIS/ADS-B/...), it leaves that role when a pass starts and returns to it after set — no effect while it tracks the satellites';
+            const autoSatBox = document.createElement('input');
+            autoSatBox.type = 'checkbox';
+            autoSatBox.style.cssText = 'accent-color:#53d769;margin-right:6px;';
+            const autoSatTxt = document.createElement('span');
+            autoSatTxt.textContent = '🛰 Auto-join satellite passes';
+            autoSatRow.appendChild(autoSatBox); autoSatRow.appendChild(autoSatTxt);
+            autoSatBox.onchange = () => {
+                const on = autoSatBox.checked;
+                fetch('/auto_sat_dongle?d=' + encodeURIComponent(d.id) + '&on=' + (on ? 1 : 0))
+                    .then(r => r.json())
+                    .then(data => {
+                        if (data.success) {
+                            toast(on ? '🛰 Auto-join ON — this dongle leaves its decode role during passes and returns after set'
+                                     : '🛰 Auto-join OFF — this dongle stays in its role');
+                        } else {
+                            autoSatBox.checked = !on;
+                            toast('Auto-join switch failed: ' + (data.error || 'unknown error'), true);
+                        }
+                    })
+                    .catch(() => { autoSatBox.checked = !on; toast('Auto-join switch failed: receiver unreachable', true); });
+            };
             // ISS digipeater checkbox (APRS mode only, shown by
             // applyDongleRole): retunes the APRS channel from the
             // 144.800 MHz DL simplex channel to the ISS (Zarya)
@@ -1852,13 +2420,30 @@
                     })
                     .catch(() => toast('Pause failed: receiver unreachable', true));
             };
-            card.appendChild(info); card.appendChild(listenBtn); card.appendChild(roleSel); card.appendChild(aprsIssRow); card.appendChild(aprsLasarRow); card.appendChild(pauseBtn); card.appendChild(removeBtn);
+            // Tuner gain mode toggle: AGC (the tuner's own automatic gain
+            // control) vs the calibrated fixed gain (SDR_DONGLE_GAIN).
+            // The state mirrors d.gain_auto from dongles.json (the click
+            // flips it server-side; the poll confirms it back).
+            const gainBtn = document.createElement('button');
+            gainBtn.style.cssText = 'width:100%;margin-top:4px;padding:3px 10px;background:#0f3460;color:#4da6ff;border:1px solid #4da6ff;border-radius:3px;cursor:pointer;font-family:monospace;font-size:0.85em;';
+            gainBtn.title = 'Toggle the tuner gain between AGC (automatic) and the calibrated fixed gain';
+            gainBtn.textContent = '📶 Gain: fixed (calibrated)';   // replaced by the poll once dongles.json arrives
+            gainBtn.onclick = () => {
+                const next = c.lastD && c.lastD.gain_auto ? 0 : 1;
+                fetch('/gain_dongle?d=' + encodeURIComponent(d.id) + '&on=' + (next ? 1 : 0))
+                    .then(r => r.json())
+                    .then(data => {
+                        if (!data.success) toast('Gain switch failed: ' + (data.error || 'unknown error'), true);
+                    })
+                    .catch(() => toast('Gain switch failed: receiver unreachable', true));
+            };
+            card.appendChild(info); card.appendChild(listenBtn); card.appendChild(roleSel); card.appendChild(gainBtn); card.appendChild(autoSatRow); card.appendChild(aprsIssRow); card.appendChild(aprsLasarRow); card.appendChild(pauseBtn); card.appendChild(removeBtn);
             col.appendChild(card);
             c = dongleCards[d.id] = {
                 cardEl: card,
                 sigVal, sigFill, tlCtx: tl.getContext('2d'),
-                hist: [], recLed, recTxt, recBtn, info, listenBtn, roleSel, aprsIssRow, aprsIssBox, aprsLasarRow, aprsLasarBox, pauseBtn, dinput, lastD: d, lastHistTs: 0,
-                bandTxt, bwInput, tuneRow, nudgeRow, bwRow, scanRow, scanRow2, scanFrom, scanTo, scanStep, scanBtn, scanTxt,
+                hist: [], recLed, recTxt, recBtn, info, listenBtn, roleSel, gainBtn, autoSatRow, autoSatBox, aprsIssRow, aprsIssBox, aprsLasarRow, aprsLasarBox, pauseBtn, dinput, lastD: d, lastHistTs: 0,
+                bandTxt, bwInput, tuneRow, nudgeRow, nudgeRow2, tuneHint, dsRow, dsBox, biasRow, biasBox, bwRow, scanRow, scanRow2, scanFrom, scanTo, scanStep, scanBtn, scanTxt,
                 idLed, freqLine, secTune, secMode, secBw, secScan, modeRow, modeSel, modeHint,
             };
             applyDongleRole(c, d);
@@ -1901,6 +2486,28 @@
             // changes, e.g. a second browser tab)
             if (c.issLast !== !!d.aprs_iss) { c.issLast = !!d.aprs_iss; c.aprsIssBox.checked = c.issLast; }
             if (c.lasarLast !== !!d.aprs_lasar) { c.lasarLast = !!d.aprs_lasar; c.aprsLasarBox.checked = c.lasarLast; }
+            // Auto-join checkbox mirrors the server flag (the click
+            // already flipped it locally; this only follows external
+            // changes, e.g. a second browser tab)
+            if (c.autoSatLast !== !!d.auto_sat) { c.autoSatLast = !!d.auto_sat; c.autoSatBox.checked = c.autoSatLast; }
+            // Direct-sampling checkbox mirrors the server flag (the click
+            // already flipped it locally; this only follows external
+            // changes) — and widens the tune field's range while active
+            const hfNative = /Blog V4/.test(d.usb_name || '');   // V4/V4L upconvert HF natively
+            if (c.dsLast !== !!d.direct_sample || c.hfLast !== hfNative) {
+                c.dsLast = !!d.direct_sample;
+                c.hfLast = hfNative;
+                c.dsBox.checked = c.dsLast;
+                // HF-capable dongles accept the union range 0.5-1766 MHz
+                // (HF below 24, tuner above)
+                c.dinput.min = (c.dsLast || hfNative) ? '0.5' : '24';
+                c.dinput.max = '1766';
+            }
+            // Bias-tee checkbox mirrors the server flag (the click already
+            // flipped it locally; this only follows external changes)
+            if (c.biasLast !== !!d.bias_tee) { c.biasLast = !!d.bias_tee; c.biasBox.checked = c.biasLast; }
+            // AGC toggle state (button label follows the server flag)
+            if (c.gainLast !== !!d.gain_auto) { c.gainLast = !!d.gain_auto; c.gainBtn.textContent = c.gainLast ? '📶 Gain: AGC (auto)' : '📶 Gain: fixed (calibrated)'; }
             c.sigVal.textContent = d.signal ? d.signal.toFixed(1) : '—';
             // Signal metric: ~150 = silence floor, 800+ = strong satellite carrier
             // with auto-gain — map that range onto the bar so idle noise
@@ -1985,6 +2592,7 @@
             else if (d.aprs) { fTxt = '📡 APRS ' + (d.aprs_lasar ? '436.925 MHz (LASARsat)' : (d.aprs_iss ? '145.825 MHz (ISS)' : '144.800 MHz')); fCol = '#53d769'; }
             else if (d.pocsag) { fTxt = '📟 POCSAG 466.0 MHz (±1.2 MHz)'; fCol = '#f39c12'; }
             else if (d.adsb) { fTxt = '✈️ ADS-B 1090.0 MHz'; fCol = '#4da6ff'; }
+            else if (d.dab) { fTxt = '📻 DAB+ ' + (d.dab_channel || '5C') + ' ' + ((d.dab_freq_mhz || 178.352)).toFixed(3) + ' MHz'; fCol = '#4da6ff'; }
             else if (eff !== null) {
                 fTxt = eff.toFixed(4) + ' MHz' + (d.manual_frequency_mhz ? ' (manual)' : '');
                 fCol = d.manual_frequency_mhz ? '#f39c12' : '#53d769';
@@ -2000,6 +2608,10 @@
                     ? '📡 APRS — ' + (d.aprs_lasar ? 'LASARsat digipeater · 436.925 MHz · GFSK 9600' : (d.aprs_iss ? 'ISS (Zarya) digipeater · 145.825 MHz' : 'ham packet radio · 144.800 MHz')) + ' · <a href="/aprs" style="color:#53d769;text-decoration:none;">→ full log</a> · <a href="/aprs.json" target="_blank" rel="noopener" style="color:#53d769;text-decoration:none;">aprs.json</a>'
                     : (eff !== null
                     ? '📶 ' + bandLabel(bandFor(eff))
+                      + (eff < 24 ? ' <span style="color:#f39c12;">· 🌊 HF shortwave</span>' : '')
+                      + (d.direct_sample && eff > 2.4
+                         ? ' <span style="color:#f39c12;">· ⚡ aliases to ' + ((eff % 2.4).toFixed(3)) + ' MHz in the 0–2.4 MHz waterfall</span>'
+                         : '')
                     : '📶 <span style="color:#666;">—</span>')));
             if (c.bandTxt._last !== bandHtml) {
                 c.bandTxt._last = bandHtml;
@@ -2193,6 +2805,10 @@
                 // Update frequency display
                 updateFreqLabels(data.frequency_mhz);
                 lastSharedMHz = data.frequency_mhz;
+                // per-mode park/tune frequencies for the dongle cards
+                if (data.mode_freqs) {
+                    for (const m in data.mode_freqs) satModeFreqs[m] = data.mode_freqs[m];
+                }
                 // Waterfall recording-band highlight (the primary block is
                 // built dynamically, so guard for it not existing yet)
                 const hl = document.getElementById('wf-highlight');
@@ -2969,14 +3585,31 @@
             liSstv();
         }
 
-        // Notebook power state — shared by the /power.json fallback poll
-        // and the WS 'power' topic push; hidden on hosts without batteries
+        // Power state — shared by the /power.json fallback poll and the
+        // WS 'power' topic push; hidden on hosts without any battery.
+        // Besides the receiver host's own batteries (notebook) this shows
+        // the PiSugar battery of the TCP dongle hosts — the Raspberry Pi
+        // running prawntenna, probed on port 8422 by the receiver.
         function applyPower(data) {
-                const el = document.getElementById('power-status');
-                const bats = (data.supplies || []).filter(s => s.type === 'Battery');
-                if (!bats.length) { el.style.display = 'none'; return; }
+            const el = document.getElementById('power-status');
+            const bats = (data.supplies || []).filter(s => s.type === 'Battery');
+            const remote = data.remote || [];
+            if (!bats.length && !remote.length) { el.style.display = 'none'; return; }
+            const parts = [];
+            if (bats.length) {
                 const batTxt = bats.map(b => `🔋 ${b.name}: ${b.capacity !== null && b.capacity !== undefined ? b.capacity + '%' : '?'} (${b.status})`).join(' · ');
-                el.textContent = (data.ac ? '⚡ AC power' : '🔌 on battery') + ' · ' + batTxt;
+                parts.push((data.ac ? '⚡ AC power' : '🔌 on battery') + ' · ' + batTxt);
+            }
+            const tips = [];
+            for (const r of remote) {
+                const cap = (r.capacity !== null && r.capacity !== undefined) ? r.capacity + '%' : '?';
+                parts.push(`🪫 ${r.name} @ ${r.host}: ${cap} (${String(r.status || '').toLowerCase()})`);
+                tips.push(`${r.name} @ ${r.host}: ${cap}`
+                    + (r.voltage !== null && r.voltage !== undefined ? ` · ${Number(r.voltage).toFixed(2)} V` : '')
+                    + (r.charging ? ' · charging' : (r.power_plugged ? ' · input plugged' : ' · on battery')));
+            }
+            el.textContent = parts.join(' · ');
+            el.title = tips.join('\n');
             el.style.display = '';
         }
 

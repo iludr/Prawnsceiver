@@ -7,7 +7,7 @@ import threading
 from collections import deque
 from datetime import datetime
 
-from .config import WATERFALL_ROWS
+from .config import ISS_SSTV_HZ, METEOR_LRPT_HZ, WATERFALL_ROWS
 
 # State
 waterfall_buffer = deque(maxlen=WATERFALL_ROWS)
@@ -31,6 +31,12 @@ signal_history = deque(maxlen=300)  # 5 min at 1 Hz
 # /live.wav?d=<dongle id>.
 LIVE_AUDIO_CHUNKS = 2048  # ~4s of live audio retained
 
+# Forwarding hooks, set only inside per-dongle worker processes
+# (noaa_receiver.sdr.worker): they ship log lines / live audio to the
+# master process instead of (only) the local buffers. None in the master.
+log_hook = None
+audio_hook = None
+
 def push_live_audio(entry, pcm):
     """Append a demodulated PCM block to a dongle entry's live audio ring."""
     ring = entry['la']
@@ -42,6 +48,11 @@ def push_live_audio(entry, pcm):
             del ring['data'][:drop]
             ring['base'] += drop
         ring['cond'].notify_all()
+    if audio_hook is not None:
+        try:
+            audio_hook(pcm)
+        except Exception:
+            pass
 
 # Debug console ring buffer (served at /console)
 console_buffer = deque(maxlen=100)
@@ -56,6 +67,11 @@ def log_console(msg, level="info"):
     }
     with console_lock:
         console_buffer.append(line)
+    if log_hook is not None:
+        try:
+            log_hook(line["msg"], level)
+        except Exception:
+            pass
     line_str = f"[{line['time']}] [{level}] {msg}"
     try:
         print(line_str)
@@ -84,13 +100,34 @@ manual_dongle_mode = {}
 # to WAV outside passes too. Named after the tune ("Manual_<freq>_MHz"), so
 # the file is never attributed to a satellite pass. Cleared per dongle.
 manual_recording = {}
-# Live Doppler correction for the active pass's satellite: computed by the
-# scheduler (range-rate via skyfield), applied in software by the capture
-# threads. doppler_freq_hz is the satellite's nominal frequency the value
-# applies to; doppler_hz is 0 outside passes.
+# Two satellite tracking modes (2026-10-25: they replace the single
+# auto-tracking mode). Every dongle carries a sat_mode ('meteor' or 'iss')
+# and follows ONLY the passes of that satellite family: the scheduler runs
+# one independent track per mode (own pass window, frequency, Doppler and
+# signal peak below), so a Meteor dongle and an ISS dongle can receive
+# two overlapping passes at once.
+SAT_MODES = ('meteor', 'iss')
+# Per-mode tracking state, keyed by SAT_MODES entry. mode_pass holds the
+# running pass dict (None when idle); mode_freq is the mode's tune (park
+# frequency while idle); mode_pass_peak is the recording signal peak the
+# pass log gets at set.
+mode_pass = {m: None for m in SAT_MODES}
+mode_freq = {'meteor': METEOR_LRPT_HZ, 'iss': ISS_SSTV_HZ}
+mode_sat_name = {m: 'idle' for m in SAT_MODES}
+mode_pass_peak = {m: 0.0 for m in SAT_MODES}
+# Live Doppler correction per mode (scheduler-computed, applied by the
+# capture threads of the dongles tracking that mode).
+mode_doppler_hz = {m: 0 for m in SAT_MODES}
+mode_doppler_freq_hz = {m: 0 for m in SAT_MODES}
+
+# Legacy single-track view, maintained by the scheduler as a SUMMARY of
+# the per-mode tracks (the Meteor track when active, else the ISS track,
+# else idle; a manual station tune always wins). status.json, /track.json
+# and the manual-tune endpoints read these; the capture threads read the
+# per-mode fields above instead.
 doppler_hz = 0
 doppler_freq_hz = 0
-current_frequency = 137912500  # idle park: the Meteor LRPT band
+current_frequency = METEOR_LRPT_HZ  # idle park: the Meteor LRPT band
 current_sat_name = "idle"
 is_recording = False
 is_pass_active = False
@@ -105,6 +142,8 @@ recordings_paused = False
 scans = {}
 current_wav = None
 current_wav_path = None
+# Legacy single-track signal peak: mirrored by the scheduler from the
+# summary track's mode_pass_peak (per-mode peaks live above).
 # Bases (recording filename without extension) with a decode running
 # right now - synchronous decodes (SSTV) and background SatDump runs
 # register here (see decoding/decode.py). The recording archiver
@@ -178,6 +217,27 @@ pocsag_enabled = False
 pocsag_dongle = None
 pocsag_channels = {}
 pocsag_pages = deque(maxlen=100)
+
+# ISM sensor telemetry (see noaa_receiver/decoding/ism.py): a dongle in
+# the ISM role tunes to config.ISM_CENTER_HZ (433.92 MHz) and decodes
+# the OOK telemetry of the cheap thermo-hygrometers in the band
+# (Nexus/Rubicson family). ism_sensors maps (proto, id, channel) ->
+# latest reading; ism_packets keeps the most recent decoded packets
+# for the dashboard's live feed.
+ism_lock = threading.Lock()
+ism_enabled = False
+ism_dongle = None
+ism_sensors = {}
+ism_packets = deque(maxlen=100)
+
+# DAB+ broadcast radio (see noaa_receiver/decoding/dab.py): a dongle in
+# the DAB+ role runs welle-cli (welle.io's CLI receiver) in web mode
+# against the dongle's rtl_tcp stream; dab_channel is the tuned DAB
+# block, persisted with the role in the dongles table.
+dab_lock = threading.Lock()
+dab_enabled = False
+dab_dongle = None
+dab_channel = '5C'
 
 # ADS-B aircraft traffic (see noaa_receiver/decoding/adsb.py): a dongle
 # in the ADS-B role tunes to 1090 MHz and decodes Mode S extended

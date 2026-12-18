@@ -26,8 +26,10 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
+import urllib.request
 import wave
 import zipfile
 from collections import deque
@@ -38,20 +40,27 @@ from .. import state
 from ..calibration import (AIRBAND, AIS_DONGLE, DEFAULT_DONGLES, FM_BAND, PRIMARY_DONGLE,
                           SDR_DONGLE_GAIN, correction_info, tuning_correction)
 from ..config import (AUDIO_RATE, DOPPLER_APPLY_RANGE_HZ, DECIMATION,
-                     FFT_SIZE, IQ_BLOCK, IQ_RECORD_FREQS, LAT, LOGDIR, LON,
+                     DONGLE_WORKER_PROCESSES, FFT_SIZE, IQ_BLOCK,
+                     IQ_RECORD_FREQS, LAT, LOGDIR, LON,
                      MANUAL_REC_MAX_SECS, RECORD_LOCAL_DIR, SDR_GAIN,
                      SDR_OFFSET_HZ,
                      SDR_RATE, WATERFALL_ROWS)
 
 from ..decoding.decode import sat_short_name
-from .dsp import (am_demodulate, doppler_shift, fm_demodulate, frequency_shift,
-                  iq_to_complex, new_state, ssb_demodulate)
+from .dsp import (am_demodulate, dc_remove, doppler_shift, fm_demodulate,
+                  frequency_shift, iq_to_complex, new_state, ssb_demodulate)
 
 # Waterfall/signal FFT cadence: compute the FFT only every Nth IQ block. The
 # dashboard draws ~5 rows/s, so ~234 rows/s (960 kHz: 1875 blocks/s / 8) is still 40x
 # oversampled. At full block rate the FFT + row conversion (~1 ms/block on the
 # Pi) starved the demod once two dongles were attached.
-FFT_EVERY = max(8, round(0.00427 * SDR_RATE / (IQ_BLOCK // 2)))  # ~4 ms of RF between FFTs at any SDR_RATE (8 blocks at 960 kHz)
+FFT_EVERY = max(32, round(0.00427 * SDR_RATE / (IQ_BLOCK // 2)))  # ~13 ms of RF between FFTs at any SDR_RATE (32 blocks at 960 kHz)
+
+def fft_offsets(frame_count, stride, phase):
+    """Return stride-spaced frame offsets and the phase for the next batch."""
+    first = (-phase) % stride
+    return range(first, frame_count, stride), (phase + frame_count) % stride
+
 # Blocks of IQ processed per capture-loop iteration (both capture
 # threads). Per-block processing at 2.4 Msps meant ~25 numpy calls
 # 4700 times a second per dongle; two dongles saturated the GIL
@@ -67,6 +76,11 @@ CAPTURE_BATCH = 64
 # Retry interval for a WAV that could not be opened/written (disk full etc.)
 WAV_RETRY_SECS = 10.0
 
+# The prawntenna manager's HTTP API port (its API.md: "All examples
+# assume the manager runs on http://HOST:8080/"). Only used to republish
+# a dongle whose rtl_tcp died — see _manager_republish.
+MANAGER_API_PORT = 8080
+
 _fft_window = None
 
 def _get_fft_window():
@@ -77,6 +91,40 @@ def _get_fft_window():
         _fft_window = np.hamming(FFT_SIZE)
     return _fft_window
 
+
+def live_audio_demod(entry, did, c, freq_now, dst, only_if_listeners=False):
+    """Demodulate one shifted complex batch for live listening — the
+    mode dispatch shared by the satellite capture thread and the
+    dedicated decode roles (the dashboard's per-dongle demod selector,
+    /tune_dongle?mode=). Mode: the manual per-dongle override
+    (state.manual_dongle_mode), else auto = AM on the airband voice
+    segment, FM everywhere else; the demod channel width = the manual
+    per-dongle bandwidth override if set, else the mode default.
+    Returns int16 PCM bytes; b'' on demod failure — and immediately,
+    without demodulating, when only_if_listeners is set and nobody is
+    listening on /audio/ (the dedicated roles demodulate ONLY for live
+    listening, so the CPU is spent only while someone listens; the
+    satellite thread always demodulates — the pass WAV needs it)."""
+    if only_if_listeners and not entry['la'].get('listeners'):
+        return b''
+    with state.status_lock:
+        mode = state.manual_dongle_mode.get(did)
+        bw_hz = state.manual_dongle_bw.get(did)
+    if mode is None:
+        mode = 'am' if AIRBAND[0] <= freq_now <= AIRBAND[1] else 'fm'
+    try:
+        if mode == 'am':
+            return am_demodulate(c, DECIMATION, iq_cutoff_hz=bw_hz or 10000, st=dst)
+        if mode in ('usb', 'lsb', 'cw'):
+            return ssb_demodulate(c, DECIMATION, mode,
+                                  iq_cutoff_hz=bw_hz or (4000 if mode == 'cw' else 6000),
+                                  st=dst)
+        if FM_BAND[0] <= freq_now <= FM_BAND[1]:
+            return fm_demodulate(c, DECIMATION, iq_cutoff_hz=bw_hz, audio_cutoff_hz=18000, st=dst)
+        # Auto demod width: the narrow 22 kHz satellite default
+        return fm_demodulate(c, DECIMATION, iq_cutoff_hz=bw_hz or 22000, st=dst)
+    except Exception:
+        return b''
 
 def push_wf_row(entry, c, k, sig_bins):
     """One dongle-card feed update from FFT block k of complex batch c —
@@ -96,9 +144,12 @@ def push_wf_row(entry, c, k, sig_bins):
         c[k * FFT_SIZE:(k + 1) * FFT_SIZE] * window)))
     center = len(magnitude) // 2
     rot = int(SDR_OFFSET_HZ / SDR_RATE * FFT_SIZE)
-    db_row = np.roll((20 * np.log10(
-        np.maximum(magnitude, 1e-6)
-        / (31.875 * FFT_SIZE)) * 10).astype(np.int16), rot).tobytes()
+    # linear magnitude row (uint16, |X|*2, rolled past the DC
+    # offset): the browser converts to dBFS + color, keeping the
+    # per-bin log10 off the server (full scale |X| ~ 0.25*FFT_SIZE
+    # saturates the u2)
+    lin_row = np.roll(np.minimum(magnitude * 2.0, 65535.0)
+                      .astype('<u2'), rot).tobytes()
     rolled = np.roll(magnitude, rot)
     with entry["lock"]:
         entry["last_mag"] = rolled.astype(np.float32)
@@ -107,9 +158,12 @@ def push_wf_row(entry, c, k, sig_bins):
             magnitude[center - sig_bins:center + sig_bins].mean())
         peak = magnitude.max()
         if peak > 0:
-            magnitude *= 255.0 / peak
-        entry["waterfall"].append(np.roll(magnitude, rot).astype(int).tolist())
-        entry["wf_db"].append(db_row)
+            entry["wf_db"].append(lin_row)
+            if _wf_row_hook is not None:
+                try:
+                    _wf_row_hook(entry["wf_db_seq"], lin_row)
+                except Exception:
+                    pass
         entry["wf_db_seq"] += 1
     return rolled
 
@@ -122,6 +176,8 @@ RTL_TCP_SET_FREQ = 0x01
 RTL_TCP_SET_SAMPLE_RATE = 0x02
 RTL_TCP_SET_GAIN_MODE = 0x03   # 0 = tuner AGC, 1 = manual
 RTL_TCP_SET_GAIN = 0x04        # value = gain in tenths of dB
+RTL_TCP_SET_DIRECT_SAMPLING = 0x09  # 0 = off, 1 = I-ADC, 2 = Q-ADC (HF mode)
+RTL_TCP_SET_BIAS_TEE = 0x0e         # rtlsdrblog rtl-sdr fork only: 1 = on, 0 = off
 
 # Tuner type ids from the rtl_tcp handshake (librtlsdr), for the dongle
 # cards' labels. Unknown types fall back to a numeric label.
@@ -148,12 +204,17 @@ def _recv_exact(sock, n):
         buf += chunk
     return buf
 
-def _rtl_tcp_connect(host, port, gain_db):
+def _rtl_tcp_connect(host, port, gain_db, direct=False, bias_tee=None):
     """Open one rtl_tcp connection: connect, verify the 'RTL0' handshake,
     set the sample rate (always) and a fixed manual gain (when configured)
     over the control protocol — the rtl_tcp CLI parses -g as an int, so
     fractional gain steps like the R820T's 29.7 dB must go through the
-    socket.
+    socket. With direct=True the tuner is bypassed (RTL2832U Q-ADC
+    direct sampling, HF below the R820T range) — sent explicitly both
+    ways because the daemon keeps the mode of its last client. With
+    bias_tee set (True/False) the bias tee is switched via command 0x0e,
+    which only the rtlsdrblog rtl-sdr fork understands (stock rtl_tcp
+    ignores it) — for RTL-SDR Blog V4/V4L dongles.
 
     Returns (socket, tuner_type, gain_count); the IQ stream starts flowing
     immediately (the caller reads it via _IQReader).
@@ -176,7 +237,93 @@ def _rtl_tcp_connect(host, port, gain_db):
     if gain_db:
         _rtl_tcp_set(sock, RTL_TCP_SET_GAIN_MODE, 1)
         _rtl_tcp_set(sock, RTL_TCP_SET_GAIN, int(round(gain_db * 10)))
+    else:
+        # explicit AGC: the tuner's own gain control follows the signal
+        _rtl_tcp_set(sock, RTL_TCP_SET_GAIN_MODE, 0)
+    # Direct sampling (Q-ADC) bypasses the tuner entirely — HF reception
+    # below the R820T's 24 MHz floor. Explicit off otherwise: a previous
+    # client (SDR# etc.) may have left the daemon in direct mode.
+    _rtl_tcp_set(sock, RTL_TCP_SET_DIRECT_SAMPLING, 2 if direct else 0)
+    # Bias tee (Blog V4/V4L, fork-only command 0x0e): re-assert the
+    # persisted state on every connect — the daemon keeps the mode of its
+    # last client, and a reboot of the dongle host resets the GPIO
+    if bias_tee is not None:
+        _rtl_tcp_set(sock, RTL_TCP_SET_BIAS_TEE, 1 if bias_tee else 0)
     return sock, tuner_type, gain_count
+
+
+def _manager_republish(host, port, api_port=None):
+    """Republish a remote dongle whose rtl_tcp died, via the prawntenna
+    manager (see its API.md).
+
+    The manager's watchdog kills a wedged/stalled rtl_tcp and frees its
+    port, but it never restarts it — its documented client flow is "if
+    /dongles.json shows the dongle as not published, call /publish again".
+    Without this the capture thread's retry loop hammers a dead port
+    forever and the receiver stays deaf until someone republishes by
+    hand (observed live 2026-10-22: both dongles' rtl_tcp stalled at
+    09:48, the manager freed the ports, and the receiver logged handshake
+    errors for 14 min until an operator called /publish).
+
+    Best effort, never raises: setups without a manager (a bare rtl_tcp
+    server) fail the /dongles.json fetch and the retry loop behaves
+    exactly as before. A plain /publish?d=ID&port=P restores the dongle's
+    remembered spawn options (API.md).
+    """
+    api_port = api_port or MANAGER_API_PORT
+    base = f"http://{host}:{api_port}"
+    try:
+        with urllib.request.urlopen(base + "/dongles.json", timeout=5) as r:
+            dongles = (json.loads(r.read().decode()) or {}).get("dongles") or []
+    except Exception:
+        return          # no manager (or unreachable) — keep retrying as before
+    for dg in dongles:
+        if dg.get("port") == port and dg.get("published"):
+            return          # already served — the next retry connects
+    for dg in dongles:
+        if dg.get("remembered_port") == port and not dg.get("published"):
+            try:
+                with urllib.request.urlopen(
+                        f"{base}/publish?d={dg.get('id')}&port={port}",
+                        timeout=10) as r:
+                    res = json.loads(r.read().decode()) or {}
+                if res.get("success"):
+                    state.log_console(f"🔄 Republished dongle {dg.get('id')} "
+                                      f"on {host}:{port} via the prawntenna "
+                                      f"manager — its rtl_tcp had died")
+                else:
+                    state.log_console(f"Prawntenna could not republish "
+                                      f"{dg.get('id')} on port {port}: "
+                                      f"{res.get('message')}", "warn")
+            except Exception as e:
+                state.log_console(f"Prawntenna republish call failed "
+                                  f"({host}:{port}): {e}", "warn")
+            return
+
+
+def _manager_dongle_name(host, port, api_port=None):
+    """Ask the prawntenna manager which USB dongle serves host:port and
+    return (name, serial) — e.g. ('RTLSDRBlog, Blog V4L', '00000001').
+    Remote dongles carry no USB identity of their own; the manager's
+    /dongles.json lists name + serial per published rtl_tcp port. Best
+    effort: None when there is no manager or no match."""
+    api_port = api_port or MANAGER_API_PORT
+    try:
+        with urllib.request.urlopen(f"http://{host}:{api_port}/dongles.json",
+                                    timeout=5) as r:
+            dongles = (json.loads(r.read().decode()) or {}).get("dongles") or []
+    except Exception:
+        return None
+    for dg in dongles:
+        if dg.get("port") == port:
+            name = dg.get("name") or ''
+            serial = dg.get("serial")
+            if name:
+                # split "RTLSDRBlog, Blog V4L" into manufacturer/product
+                parts = [p.strip() for p in name.split(',', 1)]
+                return (parts[1] if len(parts) > 1 else name), serial
+    return None
+
 
 class _IQReader:
     """Block reader for the rtl_tcp IQ stream.
@@ -188,39 +335,30 @@ class _IQReader:
     """
     def __init__(self, sock, block, chunk=65536):
         self.sock, self.block, self.chunk = sock, block, chunk
-        self.buf, self.pos = b'', 0
+        self.buf, self.pos = bytearray(), 0
 
-    def read_block(self):
-        buf, pos, block = self.buf, self.pos, self.block
-        if len(buf) - pos < block:
-            buf = buf[pos:]
-            while len(buf) < block:
+    def _read(self, need):
+        buf, pos = self.buf, self.pos
+        if len(buf) - pos < need:
+            if pos:
+                del buf[:pos]
+                pos = 0
+            while len(buf) < need:
                 data = self.sock.recv(self.chunk)
                 if not data:
                     return None
-                buf += data
-            pos = 0
-            self.buf = buf
-        self.pos = pos + block
-        return buf[pos:pos + block]
+                buf.extend(data)
+        self.pos = pos + need
+        return bytes(buf[pos:self.pos])
+
+    def read_block(self):
+        return self._read(self.block)
 
     def read_batch(self, count):
         """Concatenated bytes of `count` blocks (same None-at-EOF
         contract as read_block): one iteration's worth of the batched
         capture loop - one pipe read fills it, no extra latency."""
-        buf, pos, block = self.buf, self.pos, self.block
-        need = block * count
-        if len(buf) - pos < need:
-            buf = buf[pos:]
-            while len(buf) < need:
-                data = self.sock.recv(self.chunk)
-                if not data:
-                    return None
-                buf += data
-            pos = 0
-            self.buf = buf
-        self.pos = pos + need
-        return buf[pos:pos + need]
+        return self._read(self.block * count)
 
 class _PipeRecv:
     """Adapter that makes an rtl_sdr stdout pipe look like a socket for
@@ -292,6 +430,38 @@ def _kill_rtl_sdr(proc):
         pass
 
 
+# Direct sampling needs the rtl_tcp control protocol (command 0x09) —
+# the rtl_sdr CLI has no direct-sampling flag ("Invalid option -- 'D'"
+# on stock osmocom builds). For a LOCAL USB dongle in direct-sampling
+# mode we therefore spawn a throwaway rtl_tcp on 127.0.0.1 and drive it
+# over the same socket path as the remote dongles.
+LOCAL_RTL_TCP_PORT_BASE = 35000   # port = base + usb_idx
+
+
+def _spawn_local_rtl_tcp(entry):
+    """Start a private rtl_tcp for a local USB dongle (127.0.0.1, port
+    LOCAL_RTL_TCP_PORT_BASE + usb_idx) so direct sampling can be set via
+    the control protocol. Returns (Popen, port); None when rtl_tcp is
+    not installed (warned once per dongle)."""
+    idx = entry.get('usb_idx')
+    exe = shutil.which('rtl_tcp')
+    if not exe:
+        if not entry.get('usb_warned'):
+            entry['usb_warned'] = True
+            state.log_console(f"rtl_tcp not found on this host — cannot direct-sample USB dongle {idx}", "warn")
+        return None
+    port = LOCAL_RTL_TCP_PORT_BASE + int(idx)
+    entry['local_tcp_port'] = port
+    argv = [exe, '-a', '127.0.0.1', '-p', str(port), '-d', str(idx)]
+    try:
+        return subprocess.Popen(argv, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL), port
+    except Exception as e:
+        state.log_console(f"Cannot start local rtl_tcp for USB dongle {idx}: {e}", "warn")
+        return None
+
+
 def usb_dongles():
     """Enumerate the USB dongles on this host exactly the way rtl_sdr
     itself sees them (name + serial per device index): rtl_sdr is run
@@ -323,6 +493,11 @@ def _stop_capture(entry):
     """Close a dongle's IQ source under its capture thread (remove,
     pause, role switch): the rtl_tcp socket and/or the spawned
     rtl_sdr process."""
+    if DONGLE_WORKER_PROCESSES and entry['id'] in _workers:
+        # the socket lives in the dongle's worker process — just tell it
+        # to reconfigure; its own supervisor restarts the right role
+        _push_worker(entry['id'], _worker_cfg(entry['id']) or {"cmd": "cfg"})
+        return
     sock = entry.get('sock')
     if sock is not None:
         try:
@@ -337,6 +512,8 @@ def _dongle_id(host, port):
     """Dongle id: the rtl_tcp server address."""
     return f'{host}:{int(port)}'
 
+_persist_dongles_lock = threading.Lock()
+
 def _persist_dongles():
     """Write the registered dongle list to the station database (dongles
     table), so a restart keeps the runtime-added set and each dongle's
@@ -346,26 +523,39 @@ def _persist_dongles():
     the in-memory set (the dashboard shows a warning once).
     """
     try:
-        with db.write() as cur:
-            cur.execute("DELETE FROM dongles")
-            for e in state.sdrs.values():
-                if e.get('usb_idx') is not None:
-                    # A USB dongle persists as its rtl_sdr device index,
-                    # not a network address
-                    host, port = 'usb', int(e['usb_idx'])
-                else:
-                    host, port = e['host'], int(e['port'])
-                cur.execute("INSERT INTO dongles (host, port, ais, orbcomm,"
-                            " aprs, aprs_iss, aprs_lasar, pocsag, adsb, added_ts)"
-                            " VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (host, port,
-                             1 if e.get('ais') else 0,
-                             1 if e.get('orbcomm') else 0,
-                             1 if e.get('aprs') else 0,
-                             1 if e.get('aprs_iss') else 0,
-                             1 if e.get('aprs_lasar') else 0,
-                             1 if e.get('pocsag') else 0,
-                             1 if e.get('adsb') else 0, time.time()))
+        with _persist_dongles_lock:
+            with state.status_lock:
+                entries = [dict(e) for e in state.sdrs.values()]
+            with db.write() as cur:
+                cur.execute("DELETE FROM dongles")
+                for e in entries:
+                    if e.get('usb_idx') is not None:
+                        # A USB dongle persists as its rtl_sdr device index,
+                        # not a network address
+                        host, port = 'usb', int(e['usb_idx'])
+                    else:
+                        host, port = e['host'], int(e['port'])
+                    cur.execute("INSERT INTO dongles (host, port, ais, orbcomm,"
+                                " aprs, aprs_iss, aprs_lasar, pocsag, adsb,"
+                                " auto_sat, sat_mode, ism, dab, dab_channel,"
+                                " gain_auto, direct_sample, bias_tee, added_ts)"
+                                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                (host, port,
+                                 1 if e.get('ais') else 0,
+                                 1 if e.get('orbcomm') else 0,
+                                 1 if e.get('aprs') else 0,
+                                 1 if e.get('aprs_iss') else 0,
+                                 1 if e.get('aprs_lasar') else 0,
+                                 1 if e.get('pocsag') else 0,
+                                 1 if e.get('adsb') else 0,
+                                 1 if e.get('auto_sat') else 0,
+                                 e.get('sat_mode') or 'meteor',
+                                 1 if e.get('ism') else 0,
+                                 1 if e.get('dab') else 0,
+                                 e.get('dab_channel') or '5C',
+                                 1 if e.get('gain_auto') else 0,
+                                 1 if e.get('direct_sample') else 0,
+                                 1 if e.get('bias_tee') else 0, time.time()))
     except Exception as e:
         state.log_console(f"Cannot persist dongle list: {e}", "warn")
 
@@ -375,25 +565,34 @@ def _new_entry(did, host, port, primary, usb_idx=None, usb_name=None,
     """Fresh state.sdrs entry for one dongle address (shared by load and
     add_dongle). The primary dongle aliases the legacy waterfall globals so
     the rest of the system (status, live audio, recording) keeps working."""
-    if primary:
-        waterfall, lock = state.waterfall_buffer, state.waterfall_lock
-    else:
-        waterfall = deque(maxlen=WATERFALL_ROWS)
-        lock = threading.Lock()
+    lock = threading.Lock()
+    if usb_idx is None and host.lower() == 'usb':
+        # Local USB dongle ("usb:<index>"): every capture thread branches on
+        # usb_idx (rtl_sdr child instead of an rtl_tcp socket). add_dongle
+        # parses it before calling us, but the worker process builds its
+        # entry straight from the id — derive it here so both agree.
+        try:
+            usb_idx = int(port)
+        except (TypeError, ValueError):
+            usb_idx = None
     return {
         'id': did, 'host': host, 'port': int(port),
         'label': f'{host}:{port}', 'tuner': 'rtl_tcp', 'primary': primary,
         'ais': did == AIS_DONGLE, 'orbcomm': False, 'aprs': False,
         'aprs_iss': False, 'aprs_lasar': False,
-        'pocsag': False, 'adsb': False,
+        'pocsag': False, 'adsb': False, 'ism': False, 'auto_sat': False,
+        'dab': False, 'dab_channel': '5C',
+        'sat_mode': 'meteor', 'direct_sample': False, 'bias_tee': False,
         'usb_idx': usb_idx, 'proc': None,
         'usb_name': usb_name, 'usb_serial': usb_serial,
         # dBFS spectrum rows for the WebSocket feed: int16 dB*10 per
         # bin, appended with the display row; wf_db_seq counts them
         'wf_db': deque(maxlen=512), 'wf_db_seq': 0,
+        # shifted complex batches waiting for the dongle's waterfall FFT
+        # thread (see _wf_enqueue / _wf_thread)
+        'wfq': deque(), 'wfq_lock': threading.Lock(),
         'paused': False,
-        'waterfall': waterfall, 'lock': lock,
-        'signal': 0.0, 'last_mag': None, 'connected': False,
+        'lock': lock,        'signal': 0.0, 'last_mag': None, 'connected': False,
         'sock': None, 'last_data': 0.0,
         # Live audio ring for this dongle's demodulated audio
         'la': {'data': [], 'base': 0, 'total': 0, 'cond': threading.Condition()},
@@ -439,6 +638,13 @@ def add_dongle(host, port):
         if not host or not 1 <= port <= 65535:
             raise ValueError('host must be non-empty and port in 1-65535')
         did = _dongle_id(host, port)
+        # Remote dongle: pick up its USB identity (model, serial) from the
+        # prawntenna manager once at registration — the master process may
+        # never open the rtl_tcp socket itself (worker-delegated capture),
+        # so the connect-time fetch would never run here
+        ident = _manager_dongle_name(host, port)
+        if ident:
+            usb_name, usb_serial = ident
     if did in state.sdrs:
         return did, False
     with state.status_lock:
@@ -468,6 +674,8 @@ def remove_dongle(did):
     if entry is None:
         return False
     entry['closed'] = True
+    if DONGLE_WORKER_PROCESSES:
+        _kill_worker(did)
     _stop_capture(entry)
     from . import scan
     scan.stop_scan(did)
@@ -488,8 +696,6 @@ def remove_dongle(did):
             if nxt is not None:
                 e = state.sdrs[nxt]
                 e['primary'] = True
-                e['waterfall'] = state.waterfall_buffer
-                e['lock'] = state.waterfall_lock
                 state.log_console(f"Dongle {nxt} is now the primary (live audio, recordings)")
     state.log_console(f"🔌 Dongle removed: {did}")
     _persist_dongles()
@@ -504,7 +710,22 @@ _ROLE_DEFS = {
     'aprs': ('📡', 'APRS ({})'),
     'pocsag': ('📟', 'POCSAG paging (466.0 MHz)'),
     'adsb': ('✈️', 'ADS-B (1090 MHz)'),
+    'ism': ('🌡', 'ISM sensors (433.92 MHz)'),
+    'dab': ('📻', 'DAB+ broadcast radio (band III)'),
 }
+
+
+def _role_band(entry, role):
+    """Human-readable band description for a role — APRS names its live
+    channel from the entry's sub-mode presets (ISS / LASARsat
+    digipeater or the 144.800 MHz simplex channel)."""
+    band = _ROLE_DEFS[role][1]
+    if role == 'aprs':
+        band = band.format('436.925 MHz (LASARsat digipeater)'
+                           if entry.get('aprs_lasar')
+                           else '145.825 MHz (ISS digipeater)'
+                           if entry.get('aprs_iss') else '144.800 MHz')
+    return band
 
 
 def _set_dongle_role(did, role, on):
@@ -521,8 +742,11 @@ def _set_dongle_role(did, role, on):
     card survive the switch. On=1 also ends every other role on the
     dongle and drops a dangling manual recording (a decode capture
     neither records nor demodulates FM — the flag would sit there and
-    resume the moment the dongle is switched back). Unknown id: False;
-    a no-op request still succeeds.
+    resume the moment the dongle is switched back). A manual role
+    change also cancels a pending auto-join restore (see
+    set_dongle_auto_sat): the operator's choice always wins over the
+    pass-end restore. Unknown id: False; a no-op request still
+    succeeds.
     """
     entry = state.sdrs.get(did)
     if entry is None:
@@ -530,12 +754,8 @@ def _set_dongle_role(did, role, on):
     on = bool(on)
     if bool(entry.get(role)) == on:
         return True
-    emoji, band = _ROLE_DEFS[role]
-    if role == 'aprs':      # APRS names its live channel (sub-mode preset)
-        band = band.format('436.925 MHz (LASARsat digipeater)'
-                           if entry.get('aprs_lasar')
-                           else '145.825 MHz (ISS digipeater)'
-                           if entry.get('aprs_iss') else '144.800 MHz')
+    emoji = _ROLE_DEFS[role][0]
+    band = _role_band(entry, role)
     with state.status_lock:
         entry[role] = on
         if on:
@@ -543,6 +763,12 @@ def _set_dongle_role(did, role, on):
                 if other != role:
                     entry[other] = False
             state.manual_recording.pop(did, None)
+        # a manual role choice always wins over a pending auto-join
+        # restore: the operator just picked this dongle's role by hand,
+        # so the pass-end restore must not stomp it
+        entry.pop('auto_saved_role', None)
+        entry.pop('auto_saved_aprs_iss', None)
+        entry.pop('auto_saved_aprs_lasar', None)
     if on:
         state.log_console(f"{emoji} Dongle {did} switched to {band} — satellite reception on it paused")
     else:
@@ -579,6 +805,20 @@ def set_dongle_pocsag(did, on):
     capture covers the local paging ecosystem, every channel decoded
     in parallel) and back — see _set_dongle_role."""
     return _set_dongle_role(did, 'pocsag', on)
+
+
+def set_dongle_dab(did, on):
+    """Dedicate this dongle to DAB+ broadcast radio (band III — the
+    ensemble decoded by welle-cli, see decoding/dab.py) and back — see
+    _set_dongle_role."""
+    return _set_dongle_role(did, 'dab', on)
+
+
+def set_dongle_ism(did, on):
+    """Dedicate this dongle to the 433.92 MHz ISM band (the cheap
+    thermo-hygrometer telemetry decoded in place — Nexus/Rubicson
+    family) and back — see _set_dongle_role."""
+    return _set_dongle_role(did, 'ism', on)
 
 
 def set_dongle_adsb(did, on):
@@ -647,22 +887,329 @@ def set_dongle_aprs_lasar(did, on):
     _persist_dongles()
     return True
 
+# The dedicated decode role flags (dashboard role dropdown) — one
+# dongle, one role
+_ROLE_FLAGS = ('ais', 'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism', 'dab')
+
+
+def _dongle_role(entry):
+    """The dedicated decode role a dongle is currently in ('ais',
+    'orbcomm', 'aprs', 'pocsag', 'adsb', 'ism'), or None when it tracks
+    the satellites (a manual frequency override is not a role)."""
+    for role in _ROLE_FLAGS:
+        if entry.get(role):
+            return role
+    return None
+
+
+def set_dongle_auto_sat(did, on):
+    """Toggle one dongle's auto-join (the checkbox under the role
+    dropdown on its dashboard card): while the dongle listens in a
+    dedicated decode role (AIS / Orbcomm / APRS / POCSAG / ADS-B), it
+    leaves that role when a pass of ITS sat mode starts (set_dongle_sat_mode:
+    'meteor' or 'iss') — tuning to the pass and recording like any
+    tracker — and returns to the role after set. The flag persists in
+    the dongles table; the suspended role is in-memory pass state only.
+    Unknown id: False; a no-op request still succeeds.
+
+    Enabling the checkbox during a running pass joins it immediately.
+    Disabling cancels a pending role restore: the dongle stays in
+    whatever role it is in right now (a manual choice always wins)."""
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return False
+    on = bool(on)
+    if bool(entry.get('auto_sat')) == on:
+        return True
+    with state.status_lock:
+        entry['auto_sat'] = on
+        if not on:
+            entry.pop('auto_saved_role', None)
+            entry.pop('auto_saved_aprs_iss', None)
+            entry.pop('auto_saved_aprs_lasar', None)
+        mode = entry.get('sat_mode') or 'meteor'
+        active = state.mode_pass[mode] is not None
+    if on:
+        state.log_console(f"🛰 Dongle {did}: auto-join satellite passes ON — its decode role is suspended during {entry.get('sat_mode', 'meteor').upper()} passes")
+        if active:
+            _auto_sat_join(did, entry.get('sat_mode') or 'meteor')
+    else:
+        state.log_console(f"🛰 Dongle {did}: auto-join satellite passes OFF")
+    _persist_dongles()
+    return True
+
+
+def dongle_gain_db(did):
+    """The tuner gain (dB) to apply for a dongle, or None for AGC.
+
+    The dashboard's AGC toggle (the gain_auto flag, persisted in the
+    dongles table) overrides the calibrated fixed gain
+    (calibration.SDR_DONGLE_GAIN): the capture threads pass the return
+    value straight to their gain handling — None leaves the tuner on
+    its own automatic gain control."""
+    entry = state.sdrs.get(did)
+    if entry is not None and entry.get('gain_auto'):
+        return None
+    return SDR_DONGLE_GAIN.get(did, SDR_GAIN)
+
+
+def set_dongle_gain_auto(did, on):
+    """Toggle one dongle's automatic gain control (the AGC switch on its
+    dashboard card): on = the tuner's own AGC decides the gain, off = the
+    calibrated fixed gain (SDR_DONGLE_GAIN). Persists in the dongles
+    table; a running capture is restarted so the change takes effect at
+    once. Unknown id: False; a no-op request still succeeds."""
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return False
+    on = bool(on)
+    if entry.get('gain_auto') == on:
+        return True
+    entry['gain_auto'] = on
+    state.log_console(f"📶 Dongle {did}: tuner gain -> "
+                      + ("AGC (automatic)" if on else "fixed (calibrated)"))
+    _persist_dongles()
+    # the gain is applied when the capture (re)connects — restart it
+    _stop_capture(entry)
+    return True
+
+
+def set_dongle_direct_sample(did, on):
+    """Toggle one dongle's direct sampling mode (the checkbox in the
+    manual section of its dashboard card): on = the R820T tuner is
+    bypassed and the RTL2832U Q-ADC samples the antenna directly, so
+    the dongle receives HF below the tuner's 24 MHz floor (0.5-28.8 MHz
+    tuning range; at the station's 2.4 Msps the baseband is 0-2.4 MHz
+    and higher HF aliases into it). Over rtl_tcp this is control command
+    0x09; a local USB dongle gets a private rtl_tcp on 127.0.0.1 because
+    the rtl_sdr CLI has no direct-sampling flag. Persists in the dongles
+    table; the capture is restarted so the change takes effect at once
+    (turning it off also drops a manual override below 24 MHz, which the
+    tuner could not follow). Unknown id: False; a no-op still succeeds."""
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return False
+    on = bool(on)
+    if on and 'Blog V4' in (entry.get('usb_name') or ''):
+        # V4/V4L have a native HF upconverter; direct sampling on them
+        # yields no results (rtl-sdr.com V4L guide) — refuse instead of
+        # breaking HF reception
+        state.log_console(f"⚡ Dongle {did}: direct sampling refused — Blog V4/V4L "
+                          f"receive HF natively (upconverter), Q-ADC mode gives no signal",
+                          "warn")
+        return False
+    if bool(entry.get('direct_sample')) == on:
+        return True
+    entry['direct_sample'] = on
+    if not on:
+        with state.status_lock:
+            f = state.manual_dongle_freq.get(did)
+            if f is not None and f < 24_000_000:
+                state.manual_dongle_freq.pop(did, None)
+                state.log_console(f"🎛 Dongle {did} frequency override {f / 1e6:.4f} MHz cleared — below the R820T range")
+    state.log_console(f"⚡ Dongle {did}: direct sampling (Q-ADC, HF) -> "
+                      + ("ON — tuner bypassed, 0.5-28.8 MHz range" if on
+                         else "OFF — back to the R820T tuner (24-1766 MHz)"))
+    _persist_dongles()
+    # applied on the next connect — restart the capture
+    _stop_capture(entry)
+    return True
+
+
+def dongle_bias_tee_supported(entry):
+    """True when this dongle has a software-switchable bias tee: the
+    RTL-SDR Blog V4/V4L hardware (detected via the USB product string,
+    fetched from the prawntenna manager for remote dongles) and a host
+    running the rtlsdrblog rtl-sdr fork, whose rtl_tcp understands
+    control command 0x0e. Stock rtl_tcp silently ignores 0x0e, and local
+    USB dongles are driven by rtl_sdr (no control channel)."""
+    model = (entry.get('usb_name') or '')
+    return 'Blog V4' in model and entry.get('usb_idx') is None
+
+
+def set_dongle_bias_tee(did, on):
+    """Toggle one dongle's bias tee (RTL-SDR Blog V4/V4L only — powers
+    an LNA / active antenna over the coax): /bias_dongle?d=<id>&on=1.
+    Over rtl_tcp this is control command 0x0e, understood only by the
+    rtlsdrblog rtl-sdr fork's rtl_tcp. Persists in the dongles table and
+    is re-asserted on every (re)connect; applied live on the running
+    capture socket when one exists, otherwise via a short standalone
+    connection (only when no capture — and no other client like readsb —
+    holds the daemon). Unknown id or unsupported dongle: False."""
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return False
+    if not dongle_bias_tee_supported(entry):
+        state.log_console(f"🔋 Dongle {did}: bias tee not supported "
+                          f"(needs a Blog V4/V4L on a fork-rtl_tcp host)", "warn")
+        return False
+    on = bool(on)
+    if bool(entry.get('bias_tee')) == on:
+        return True
+    entry['bias_tee'] = on
+    state.log_console(f"🔋 Dongle {did}: bias tee -> " + ("ON" if on else "OFF"))
+    _persist_dongles()
+    # apply live: prefer the running capture socket (single-client
+    # daemon — a second connection would steal the IQ stream)
+    sock = entry.get('sock')
+    if sock is not None:
+        try:
+            _rtl_tcp_set(sock, RTL_TCP_SET_BIAS_TEE, 1 if on else 0)
+            return True
+        except OSError:
+            pass    # dead socket — the reconnect re-asserts the flag anyway
+    if not entry.get('connected'):
+        # no client holds the daemon: a short standalone connection is safe
+        try:
+            s, _, _ = _rtl_tcp_connect(entry['host'], entry['port'], None)
+            _rtl_tcp_set(s, RTL_TCP_SET_BIAS_TEE, 1 if on else 0)
+            s.close()
+        except Exception as e:
+            state.log_console(f"🔋 Dongle {did}: bias tee command failed ({e}) — "
+                              f"applied on next connect", "warn")
+    return True
+
+
+def set_dongle_sat_mode(did, mode):
+    """Set which satellite family this dongle tracks: 'meteor' (Meteor-M
+    LRPT passes) or 'iss' (ISS passes). The two modes replaced the single
+    auto-tracking mode (2026-10-25): every dongle — on the satellites or
+    parked in a dedicated decode role with auto-join — follows ONLY its
+    mode's passes, and the scheduler runs the two tracks independently.
+    Persists in the dongles table. A running capture thread retunes live
+    from the mode snapshot (idle park or pass band of the new mode); a
+    dongle auto-joined into the OLD mode's pass gets its role restored
+    immediately — the operator's choice wins over the pending pass-end
+    restore. Unknown id or mode: False; a no-op request still succeeds."""
+    entry = state.sdrs.get(did)
+    if entry is None or mode not in state.SAT_MODES:
+        return False
+    if entry.get('sat_mode') == mode:
+        return True
+    with state.status_lock:
+        entry['sat_mode'] = mode
+        # a mode change mid-join ends the join: restore the saved role
+        # at once (the dongle must not sit on the other family's pass)
+        role = entry.pop('auto_saved_role', None)
+        if role is not None:
+            iss = entry.pop('auto_saved_aprs_iss', False)
+            lasar = entry.pop('auto_saved_aprs_lasar', False)
+            entry[role] = True
+            if role == 'aprs':
+                entry['aprs_iss'] = iss
+                entry['aprs_lasar'] = lasar
+    if role is not None:
+        emoji = _ROLE_DEFS[role][0]
+        state.log_console(f"{emoji} Dongle {did} back to {_role_band(entry, role)} — sat mode changed")
+    state.log_console(f"🛰 Dongle {did}: tracking mode -> {mode.upper()}"
+                      f" ({'Meteor-M LRPT 137.9 MHz' if mode == 'meteor' else 'ISS 437.55 MHz'})")
+    # the new mode's pass may be live right now: a dedicated-role dongle
+    # with auto-join joins it immediately (same as set_dongle_auto_sat)
+    with state.status_lock:
+        active = state.mode_pass[mode] is not None
+    if active and entry.get('auto_sat'):
+        _auto_sat_join(did, mode)
+    _persist_dongles()
+    return True
+
+
+def _auto_sat_join(did, mode):
+    """Suspend one dongle's decode role for the running pass of `mode`
+    (the scheduler's PASS START hook for that track; also used when
+    auto-join or the sat mode is enabled mid-pass). The role flags clear,
+    so the supervisor hands the dongle to its satellite capture thread,
+    which retunes to the pass and records. Returns the suspended role
+    name, or None when there is nothing to do (no auto-join, a different
+    sat mode, paused, a Prawntuner session owns the dongle, already on
+    the satellites, already joined this pass)."""
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return None
+    from .. import tuner   # lazy: tuner imports this module
+    if tuner.has_active_session(did):
+        # a Prawntuner session owns the dongle (it may have put it in
+        # this very role) — yanking it mid-measurement would break the
+        # session; the operator stops the session first
+        return None
+    with state.status_lock:
+        if not entry.get('auto_sat') or entry.get('paused'):
+            return None
+        if entry.get('sat_mode') != mode:
+            return None
+        role = _dongle_role(entry)
+        if role is None or entry.get('auto_saved_role'):
+            return None
+        entry['auto_saved_role'] = role
+        entry['auto_saved_aprs_iss'] = bool(entry.get('aprs_iss'))
+        entry['auto_saved_aprs_lasar'] = bool(entry.get('aprs_lasar'))
+        for flag in _ROLE_FLAGS:
+            entry[flag] = False
+    state.log_console(f"🛰 Dongle {did} auto-joined the {mode.upper()} pass — {_role_band(entry, role)} resumes after set")
+    _stop_capture(entry)
+    return role
+
+
+def auto_sat_join_all(mode):
+    """PASS START hook for one mode's track: every dongle whose sat mode
+    is `mode` and that has auto-join enabled leaves its decode role for
+    the pass. Idempotent — dongles already joined this pass
+    (auto_saved_role set) are skipped, so the direct switch between
+    overlapping passes does not re-suspend anything."""
+    for did in list(state.sdrs):
+        _auto_sat_join(did, mode)
+
+
+def auto_sat_leave_all(mode):
+    """PASS END hook for one mode's track: return every dongle suspended
+    by the auto-join to the role it was in (APRS keeps its ISS/LASARsat
+    channel preset). Dongles whose role was changed by hand mid-pass
+    carry no saved role anymore — the manual choice stands and nothing
+    is restored. (A dongle only ever joins its own sat mode's pass, so
+    the saved roles all belong to this track.)"""
+    for did in list(state.sdrs):
+        entry = state.sdrs.get(did)
+        if entry is None:
+            continue
+        with state.status_lock:
+            role = entry.pop('auto_saved_role', None)
+            iss = entry.pop('auto_saved_aprs_iss', False)
+            lasar = entry.pop('auto_saved_aprs_lasar', False)
+            if role is None:
+                continue
+            entry[role] = True
+            if role == 'aprs':
+                entry['aprs_iss'] = iss
+                entry['aprs_lasar'] = lasar
+        emoji = _ROLE_DEFS[role][0]
+        state.log_console(f"{emoji} Dongle {did} back to {_role_band(entry, role)} — the pass is over")
+        _stop_capture(entry)
+
+
 def load_dongles():
     """Register the startup dongle set: the persisted dongles table when
     it has rows, else calibration.DEFAULT_DONGLES (persisted right away,
     so later dashboard additions update the database)."""
     entries = [(r['host'], r['port'], bool(r['ais']), bool(r['orbcomm']),
                 bool(r['aprs']), bool(r['aprs_iss']), bool(r['aprs_lasar']),
-                bool(r['pocsag']), bool(r['adsb']))
+                bool(r['pocsag']), bool(r['adsb']), bool(r['auto_sat']),
+                r['sat_mode'] or 'meteor', bool(r['ism']),
+                bool(r['gain_auto']), bool(r['dab']),
+                r['dab_channel'] or '5C', bool(r['direct_sample']),
+                bool(r['bias_tee']))
                for r in db.query("SELECT host, port, ais, orbcomm, aprs,"
-                                 " aprs_iss, aprs_lasar, pocsag, adsb"
+                                 " aprs_iss, aprs_lasar, pocsag, adsb,"
+                                 " auto_sat, sat_mode, ism, dab, dab_channel,"
+                                 " gain_auto, direct_sample, bias_tee"
                                  " FROM dongles ORDER BY port, host")]
     from_db = bool(entries)   # persisted rows are the source of truth
     if not entries:
-        entries = [(h, p, False, False, False, False, False, False, False)
+        entries = [(h, p, False, False, False, False, False, False, False,
+                    False, 'meteor', False, False, False, '5C', False, False)
                    for h, p in DEFAULT_DONGLES]
     for host, port, was_ais, was_orbcomm, was_aprs, was_iss, was_lasar, \
-            was_pocsag, was_adsb in entries:
+            was_pocsag, was_adsb, was_auto_sat, was_sat_mode, was_ism, \
+            was_gain_auto, was_dab, was_dab_channel, was_direct_sample, \
+            was_bias_tee in entries:
         try:
             did, _ = add_dongle(host, port)
         except ValueError as e:
@@ -679,6 +1226,23 @@ def load_dongles():
                 for flag in ('ais', 'orbcomm', 'aprs', 'aprs_iss',
                              'aprs_lasar', 'pocsag', 'adsb'):
                     state.sdrs[did][flag] = False
+                # the auto-join checkbox is a setting, not a role: it
+                # restores independently of the role chain below
+                state.sdrs[did]['auto_sat'] = was_auto_sat
+                # the sat mode is a setting too: which pass family
+                # (meteor / iss) this dongle tracks or auto-joins
+                if was_sat_mode in state.SAT_MODES:
+                    state.sdrs[did]['sat_mode'] = was_sat_mode
+                # the ISM role and the AGC flag are settings too
+                state.sdrs[did]['ism'] = was_ism
+                state.sdrs[did]['gain_auto'] = was_gain_auto
+                # direct sampling (HF) is a setting too
+                state.sdrs[did]['direct_sample'] = was_direct_sample
+                # the bias tee (Blog V4/V4L) is a setting too
+                state.sdrs[did]['bias_tee'] = was_bias_tee
+                # the DAB+ tuned channel is a setting too (the role flag
+                # itself is restored by the was_dab branch below)
+                state.sdrs[did]['dab_channel'] = was_dab_channel
         if was_ais:
             # the AIS switch is persisted too - a restart must not silently
             # put a dongle the operator dedicated to ship traffic back on
@@ -719,6 +1283,20 @@ def load_dongles():
                 state.sdrs[did]['adsb'] = True
             state.log_console(f"Dongle {did} restored to ADS-B (aircraft)"
                               + " - persisted role")
+        elif was_ism:
+            # and the ISM role: the receiver resumes on 433.92 MHz,
+            # decoding the sensor telemetry (see decoding/ism.py) —
+            # the flag itself was restored with the settings above
+            state.log_console(f"Dongle {did} restored to ISM (433.92 MHz sensors)"
+                              + " - persisted role")
+        elif was_dab:
+            # and the DAB+ role: the receiver resumes on the persisted
+            # DAB block (see decoding/dab.py) — the flag itself was
+            # restored with the settings above
+            with state.status_lock:
+                state.sdrs[did]['dab'] = True
+            state.log_console(f"Dongle {did} restored to DAB+ (channel "
+                              f"{was_dab_channel}) - persisted role")
     _persist_dongles()
 
 
@@ -749,8 +1327,316 @@ def set_dongle_paused(did, on):
         _stop_capture(entry)
         state.log_console(f"\u23f8 Dongle {did} paused — capture stopped")
     else:
+        if DONGLE_WORKER_PROCESSES and did in _workers:
+            # the worker's supervisor only restarts its capture thread
+            # once it learns paused=False — push the new cfg
+            _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
         state.log_console(f"\u25b6 Dongle {did} played — capture restarting")
     return True
+
+
+def set_manual_recording(did, on):
+    """Start/stop one dongle's manual raw-IQ recording (dashboard Record
+    button). The flag lives in state.manual_recording, but with
+    DONGLE_WORKER_PROCESSES the capture loop that consumes it runs in the
+    dongle's worker process — push the new cfg frame so the worker's own
+    copy of the flag is updated too (the worker mirrors the flag back in
+    its status reports, since it also clears it on stop/cap/retune).
+    Unknown id: False."""
+    if state.sdrs.get(did) is None:
+        return False
+    with state.status_lock:
+        if on:
+            state.manual_recording[did] = True
+        else:
+            state.manual_recording.pop(did, None)
+    if DONGLE_WORKER_PROCESSES and did in _workers:
+        _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
+    return True
+
+
+# ---------- per-dongle worker processes (DONGLE_WORKER_PROCESSES) ----------
+# When enabled, each dongle's capture pipeline runs in its own subprocess
+# (noaa_receiver.sdr.worker) so one dongle's load/crash can never stall the
+# other. The master mirrors worker reports into state.sdrs, so the web
+# layer is unchanged. Protocol: Unix socket, frames [u32be len][u8 type]
+# [payload]; type 1 = JSON command master->worker, 2 = status JSON,
+# 3 = wf row (u32be seq + bytes), 4 = decode JSON, 5 = log JSON,
+# 6 = audio bytes, all worker->master.
+
+_workers = {}          # did -> {"proc": Popen, "conn": socket}
+_workers_lock = threading.Lock()
+_worker_sock_dir = "/tmp/prawn-workers"
+
+
+def _worker_sock_path(did):
+    return os.path.join(_worker_sock_dir,
+                        f'{did.replace(":", "_")}.sock')
+
+
+def _push_worker(did, obj):
+    """Send one JSON command frame to a dongle's worker (no-op if none)."""
+    with _workers_lock:
+        w = _workers.get(did)
+    if not w:
+        return
+    try:
+        payload = json.dumps(obj).encode()
+        w["conn"].sendall(len(payload).to_bytes(4, 'big') + b'\x01' + payload)
+    except OSError:
+        pass
+
+
+def _worker_cfg(did):
+    """The cfg frame for one dongle: role flags + settings the worker
+    needs to mirror the master's entry."""
+    e = state.sdrs.get(did)
+    if e is None:
+        return None
+    with e['lock']:
+        cfg = {"cmd": "cfg"}
+        for flag in ('ais', 'orbcomm', 'aprs', 'aprs_iss', 'aprs_lasar',
+                     'pocsag', 'adsb', 'ism', 'dab', 'auto_sat', 'paused',
+                     'gain_auto', 'direct_sample', 'bias_tee'):
+            cfg[flag] = bool(e.get(flag))
+        cfg['sat_mode'] = e.get('sat_mode') or 'meteor'
+        cfg['dab_channel'] = e.get('dab_channel') or '5C'
+        cfg['manual_freq_hz'] = state.manual_dongle_freq.get(did)
+        cfg['manual_bw_hz'] = state.manual_dongle_bw.get(did)
+        cfg['manual_mode'] = state.manual_dongle_mode.get(did)
+        with state.status_lock:
+            cfg['manual_recording'] = did in state.manual_recording
+        return cfg
+
+
+def _sched_frame():
+    with state.status_lock:
+        return {"cmd": "sched",
+                "mode_freq": dict(state.mode_freq),
+                "mode_sat_name": dict(state.mode_sat_name),
+                "mode_doppler_hz": dict(state.mode_doppler_hz),
+                "mode_doppler_freq_hz": dict(state.mode_doppler_freq_hz),
+                "mode_pass": {m: (p["sat_name"] if p else None)
+                              for m, p in state.mode_pass.items()},
+                "recordings_paused": state.recordings_paused,
+                "manual": {d: {"freq": state.manual_dongle_freq.get(d),
+                               "bw": state.manual_dongle_bw.get(d),
+                               "mode": state.manual_dongle_mode.get(d)}
+                           for d in state.sdrs}}
+
+
+def _broadcast_sched():
+    while True:
+        time.sleep(0.5)
+        frame = _sched_frame()
+        for did in list(state.sdrs):
+            _push_worker(did, frame)
+
+
+def _apply_decode(mod, args):
+    """Apply one decoded message in the MASTER process (single writer for
+    the DB + live registries the API serves)."""
+    from ..decoding import adsb, ais, aprs, orbcomm, pocsag, ism
+    try:
+        if mod == 'adsb':
+            adsb.handle_message(args[0])
+        elif mod == 'ais':
+            ais.handle_frames(args[0], args[1], args[2] if len(args) > 2 else {})
+        elif mod == 'aprs':
+            st = args[1] if len(args) > 1 else {}
+            if isinstance(st, dict):
+                st.setdefault('dongle', None)
+            aprs.handle_frames(args[0], st)
+        elif mod == 'orbcomm':
+            orbcomm.handle_packets({'dongle': None}, args[1])
+        elif mod == 'pocsag':
+            pocsag._log_page(args[0])
+        elif mod == 'ism':
+            ism._register(args[0])
+    except Exception as e:
+        state.log_console(f"worker decode apply failed ({mod}): {e}", "warn")
+
+
+def _worker_reader(did, conn):
+    """Apply one worker's frames into the master's state.sdrs mirror."""
+    buf = b''
+    while True:
+        try:
+            chunk = conn.recv(65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        buf += chunk
+        while len(buf) >= 5:
+            ln = int.from_bytes(buf[:4], 'big')
+            if len(buf) < 5 + ln:
+                break
+            ftype = buf[4]
+            payload = buf[5:5 + ln]
+            buf = buf[5 + ln:]
+            entry = state.sdrs.get(did)
+            if entry is None:
+                continue
+            if ftype == 2:
+                try:
+                    msg = json.loads(payload)
+                    t = msg.get('t')
+                    if t == 'status':
+                        with entry['lock']:
+                            for k in ('connected', 'tuner', 'signal',
+                                      'last_data', 'correction',
+                                      'correction_src', 'is_recording',
+                                      'wav_path', 'manual_rec_start',
+                                      'manual_zip'):
+                                if k in msg:
+                                    entry[k] = msg[k]
+                            if entry.get('paused'):
+                                entry['connected'] = False
+                        if 'manual_recording' in msg:
+                            # the worker owns the capture loop, so it also
+                            # clears the flag on stop/cap/retune — mirror
+                            # its view back, otherwise a stale True here
+                            # would be re-pushed to the worker on the next
+                            # cfg and restart a finalized recording
+                            with state.status_lock:
+                                if msg['manual_recording']:
+                                    state.manual_recording[did] = True
+                                else:
+                                    state.manual_recording.pop(did, None)
+                        # the decode-role enable flags live in the worker
+                        # process; mirror them here from the role flags
+                        for flag in ('ais', 'orbcomm', 'aprs', 'pocsag',
+                                     'ism', 'dab', 'adsb'):
+                            en = f'{flag}_enabled'
+                            dg = f'{flag}_dongle'
+                            if entry.get(flag):
+                                setattr(state, en, True)
+                                setattr(state, dg, did)
+                            elif getattr(state, dg, None) == did:
+                                setattr(state, en, False)
+                                setattr(state, dg, None)
+                        if 'adsb_stats' in msg:
+                            with state.adsb_lock:
+                                state.adsb_stats = msg['adsb_stats']
+                        if 'pocsag_channels' in msg:
+                            with state.pocsag_lock:
+                                state.pocsag_channels = {
+                                    c.get('freq_mhz', i): c
+                                    for i, c in enumerate(msg['pocsag_channels'])}
+                        if 'ism_sensors' in msg:
+                            with state.ism_lock:
+                                state.ism_sensors = {
+                                    (s.get('proto'), s.get('id'),
+                                     s.get('channel')): s
+                                    for s in msg['ism_sensors']}
+                    elif t == 'log':
+                        state.log_console(msg.get('msg', ''),
+                                          msg.get('level', 'info'))
+                    elif t == 'decode':
+                        _apply_decode(msg.get('mod'), msg.get('args') or [])
+                except (ValueError, KeyError):
+                    pass
+            elif ftype == 3 and len(payload) >= 4:
+                seq = int.from_bytes(payload[:4], 'big')
+                row = payload[4:]
+                with entry['lock']:
+                    entry['wf_db'].append(row)
+                    entry['wf_db_seq'] = seq
+            elif ftype == 4:
+                try:
+                    msg = json.loads(payload)
+                    _apply_decode(msg.get('mod'), msg.get('args') or [])
+                except ValueError:
+                    pass
+            elif ftype == 6:
+                state.push_live_audio(entry, payload)
+    # worker gone: mark the mirror disconnected
+    entry = state.sdrs.get(did)
+    if entry is not None:
+        with entry['lock']:
+            entry['connected'] = False
+    with _workers_lock:
+        w = _workers.pop(did, None)
+    if w:
+        try:
+            w["proc"].terminate()
+        except Exception:
+            pass
+
+
+def _spawn_worker(did):
+    import subprocess
+    os.makedirs(_worker_sock_dir, exist_ok=True)
+    path = _worker_sock_path(did)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(path)
+    srv.listen(1)
+    srv.settimeout(15)
+    proc = subprocess.Popen(
+        [sys.executable, '-m', 'noaa_receiver.sdr.worker', did, path],
+        cwd=os.path.dirname(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))))
+    try:
+        conn, _ = srv.accept()
+    except OSError:
+        srv.close()
+        proc.terminate()
+        return
+    srv.close()
+    conn.settimeout(None)
+    with _workers_lock:
+        _workers[did] = {"proc": proc, "conn": conn}
+    threading.Thread(target=_worker_reader, args=(did, conn),
+                     daemon=True, name=f'wfread-{did}').start()
+    _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
+    state.log_console(f"🧵 Worker process started for dongle {did} (pid {proc.pid})")
+
+
+def _kill_worker(did):
+    with _workers_lock:
+        w = _workers.pop(did, None)
+    if not w:
+        return
+    _push_worker(did, {"cmd": "shutdown"})
+    try:
+        w["conn"].close()
+    except OSError:
+        pass
+    try:
+        w["proc"].terminate()
+    except Exception:
+        pass
+
+
+def _worker_supervisor():
+    """Spawn/oversee one worker process per registered dongle."""
+    load_dongles()
+    threading.Thread(target=_broadcast_sched, daemon=True,
+                     name='worker-sched').start()
+    while True:
+        for did, entry in list(state.sdrs.items()):
+            with _workers_lock:
+                w = _workers.get(did)
+                alive = w is not None and w["proc"].poll() is None
+            if alive:
+                continue
+            if w is not None:
+                with _workers_lock:
+                    _workers.pop(did, None)
+            if entry.get('closed') or entry.get('paused'):
+                continue
+            try:
+                _spawn_worker(did)
+            except Exception as e:
+                state.log_console(f"worker spawn failed for {did}: {e}", "warn")
+        for did in [d for d in list(_workers) if d not in state.sdrs]:
+            _kill_worker(did)
+        time.sleep(2)
 
 
 def sdr_thread():
@@ -760,7 +1646,16 @@ def sdr_thread():
     loop starts a capture thread for every new state.sdrs entry and lets
     threads of removed dongles exit (their entry carries a 'closed' flag).
     A capture thread whose rtl_tcp server goes away simply retries until
-    it comes back — the reconnect cadence is the thread's own backoff."""
+    it comes back — the reconnect cadence is the thread's own backoff.
+
+    With DONGLE_WORKER_PROCESSES the same job is done by one subprocess
+    per dongle (see _worker_supervisor) — full OS-level isolation."""
+    from ..decoding import adsb_readsb
+    threading.Thread(target=adsb_readsb.readsb_supervisor, daemon=True,
+                     name='readsb-sched').start()
+    if DONGLE_WORKER_PROCESSES:
+        _worker_supervisor()
+        return
     load_dongles()
     threads = {}
     while True:
@@ -788,27 +1683,167 @@ def sdr_thread():
                     t = threading.Thread(target=pocsag_capture_thread, args=(did,),
                                          daemon=True, name=f'pocsag-{did}')
                 elif entry.get('adsb'):
-                    from ..decoding.adsb import adsb_capture_thread
-                    t = threading.Thread(target=adsb_capture_thread, args=(did,),
-                                         daemon=True, name=f'adsb-{did}')
+                    from ..decoding import adsb_readsb
+                    if adsb_readsb.is_readsb_dongle(did):
+                        # readsb owns this dongle's rtl_tcp feed — do not
+                        # connect ourselves; the master's readsb consumer
+                        # (adsb_readsb.readsb_supervisor) decodes its output
+                        t = None
+                    else:
+                        from ..decoding.adsb import adsb_capture_thread
+                        t = threading.Thread(target=adsb_capture_thread, args=(did,),
+                                             daemon=True, name=f'adsb-{did}')
+                elif entry.get('dab'):
+                    from ..decoding.dab import dab_capture_thread
+                    t = threading.Thread(target=dab_capture_thread, args=(did,),
+                                         daemon=True, name=f'dab-{did}')
+                elif entry.get('ism'):
+                    from ..decoding.ism import ism_capture_thread
+                    t = threading.Thread(target=ism_capture_thread, args=(did,),
+                                         daemon=True, name=f'ism-{did}')
                 else:
                     t = threading.Thread(target=sdr_capture_thread, args=(did,),
                                          daemon=True, name=f'sdr-{did}')
-                t.start()
-                threads[did] = t
+                if t is not None:
+                    t.start()
+                    threads[did] = t
         # Threads of removed dongles leave the map on their own death
         for did in [d for d, t in threads.items() if not t.is_alive()]:
             threads.pop(did, None)
         time.sleep(2)
 
+# ---------- dedicated waterfall FFT thread ----------
+# The waterfall/signal FFT rows used to be computed INLINE in the
+# satellite capture thread — the same loop that demodulates and writes
+# the pass WAV/IQ recordings. A slow recording write or a demod burst
+# stalled the waterfall feed, and an FFT hiccup delayed the recording.
+# The capture thread now only hands the shifted complex batch to a
+# bounded drop-newest queue, and this thread owns all FFT/signal state
+# updates. The decode-role threads (adsb/ais/aprs/pocsag/ism/orbcomm)
+# keep their inline push_wf_row: they never record, and Orbcomm rides
+# its channel scan on the same FFT result.
+
+WFQ_CAP = 2   # batches in flight (~27 ms of RF each) before drops start
+
+# Forwarding hook, set only inside per-dongle worker processes: called
+# with (did, seq, row_bytes) after each wf_db append so the worker can ship
+# the row to the master process. None in the master / thread mode.
+_wf_row_hook = None
+
+def _wf_enqueue(entry, c):
+    """Hand one shifted complex batch to the dongle's waterfall thread.
+    Drops the batch when the queue is full: the waterfall may skip rows
+    under load but never lags behind live."""
+    with entry['wfq_lock']:
+        if len(entry['wfq']) < WFQ_CAP:
+            entry['wfq'].append(c)
+
+def _wf_thread(did):
+    """Per-dongle waterfall/signal FFT loop (fed by _wf_enqueue).
+    Maintains exactly the state the inline capture-thread block used to
+    update: waterfall/wf_db rows, wf_db_seq, signal, last_mag, and the
+    primary dongle's signal history + pass peak attribution."""
+    import numpy as np
+    entry = state.sdrs.get(did)
+    if entry is None:
+        return
+    primary = entry.get('primary')
+    fft_phase = 0
+    last_history_append = 0.0
+    fft_error_log_at = 0.0
+    while not entry.get('closed'):
+        batch = None
+        with entry['wfq_lock']:
+            if entry['wfq']:
+                batch = entry['wfq'].popleft()
+        if batch is None:
+            time.sleep(0.004)
+            continue
+        now_ts = time.time()
+        sat_mode = entry.get('sat_mode') or 'meteor'
+        try:
+            fft_indices, fft_phase = fft_offsets(
+                len(batch) // FFT_SIZE, FFT_EVERY, fft_phase)
+            for k in fft_indices:
+                window = _get_fft_window()
+                windowed = batch[k * FFT_SIZE:(k + 1) * FFT_SIZE] * window
+                fft_result = np.fft.fftshift(np.fft.fft(windowed))
+                magnitude = np.abs(fft_result)
+                center = len(magnitude) // 2
+                # signal metric: ~+/-18.75 kHz around the tracked
+                # carrier (constant Hz width, so signal peaks stay
+                # comparable across SDR_RATE changes)
+                half = max(1, round(18750 / (SDR_RATE / FFT_SIZE)))
+                band = float(magnitude[center-half:center+half].mean())
+                with entry['lock']:
+                    entry['signal'] = band
+                    # Raw (pre-normalization) row for the scanner
+                    # (scan.py): peak/floor detection and the
+                    # recorded-bandwidth fit need true magnitudes;
+                    # the waterfall row below is display-scaled
+                    entry['last_mag'] = magnitude.astype(np.float32)
+                    entry['last_mag_ts'] = now_ts
+                if primary:
+                    with state.signal_lock:
+                        state.signal_strength = band
+                        if entry['is_recording']:
+                            # peak attribution follows the dongle's
+                            # tracking mode — each mode's pass log
+                            # gets its own track's peak
+                            state.mode_pass_peak[sat_mode] = max(
+                                state.mode_pass_peak[sat_mode], band)
+                        if now_ts - last_history_append >= 1.0:
+                            last_history_append = now_ts
+                            state.signal_history.append(band)
+                # Linear magnitude row for the WebSocket feed (uint16,
+                # |X|*2): the browser converts to dBFS + color, so the
+                # per-bin log10 stays off the server. Full scale: a
+                # +/-127.5 sine, Hann-windowed, peaks at
+                # sum(window)/2 = 0.25 * FFT_SIZE of |X| (saturates u2).
+                lin_row = np.minimum(magnitude * 2.0, 65535.0) \
+                    .astype('<u2').tobytes()
+                with entry['lock']:
+                    entry['wf_db'].append(lin_row)
+                    entry['wf_db_seq'] += 1
+                    if _wf_row_hook is not None:
+                        try:
+                            _wf_row_hook(entry['wf_db_seq'], lin_row)
+                        except Exception:
+                            pass
+                    mm = entry.get('manual_meta')
+                    if mm is not None:
+                        mm['wf'].append(lin_row)
+        except Exception as e:
+            error_ts = time.monotonic()
+            if error_ts - fft_error_log_at >= 10:
+                fft_error_log_at = error_ts
+                state.log_console(
+                    f"Waterfall FFT failed (dongle {did}): {e}",
+                    "warn")
+
+def _ensure_wf_thread(did):
+    """Start the dongle's waterfall FFT thread if it is not running
+    (idempotent: called from every sdr_capture_thread start/reconnect;
+    the thread exits with the entry's 'closed' flag on removal)."""
+    entry = state.sdrs[did]
+    t = entry.get('wf_thread')
+    if t is not None and t.is_alive():
+        return
+    t = threading.Thread(target=_wf_thread, args=(did,),
+                         daemon=True, name=f'wf-{did}')
+    t.start()
+    entry['wf_thread'] = t
+
 def sdr_capture_thread(did):
     """Capture loop for one dongle (a remote rtl_tcp server): IQ stream →
-    FFT waterfall + FM demod + live audio; WAV recording during passes
-    (every dongle records its own file). Reconnects with backoff while the
-    server is unreachable; exits when the dongle is removed."""
+    FM demod + live audio; WAV recording during passes (every dongle
+    records its own file). The waterfall/signal FFT rows are computed on
+    the dongle's own _wf_thread (see _wf_enqueue). Reconnects with backoff
+    while the server is unreachable; exits when the dongle is removed."""
     import numpy as np
     entry = state.sdrs[did]
     primary = entry['primary']
+    _ensure_wf_thread(did)
     os.makedirs(LOGDIR, exist_ok=True)
     os.makedirs(RECORD_LOCAL_DIR, exist_ok=True)
     # This dongle's own DSP chain state — demod filters, rotator and NCO
@@ -948,16 +1983,17 @@ def sdr_capture_thread(did):
             pass
         base = meta['base']
         iq_path = base + '.iq.u8'
-        rows = (np.frombuffer(b"".join(meta['wf']), dtype=np.int16)
+        rows = (np.frombuffer(b"".join(meta['wf']), dtype='<u2')
                 .reshape(-1, FFT_SIZE)
                 if len(meta['wf']) else
-                np.zeros((0, FFT_SIZE), dtype=np.int16))
+                np.zeros((0, FFT_SIZE), dtype='<u2'))
         png_path = None
         if len(rows) >= 8:
             try:
                 from PIL import Image
-                lo = float(rows.max()) - 600.0    # 60 dB display window
-                img = np.clip((rows - lo) * (255.0 / 600.0),
+                hi = float(rows.max())
+                lo = hi / 1000.0                  # 60 dB window, linear domain
+                img = np.clip((rows - lo) * (255.0 / max(1.0, hi - lo)),
                               0, 255).astype(np.uint8)
                 Image.fromarray(img[::-1], mode='L').save(base + '.png')
                 png_path = base + '.png'
@@ -1088,7 +2124,8 @@ def sdr_capture_thread(did):
             finalize_manual_rec()
             return
         if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') or \
-                entry.get('pocsag') or entry.get('adsb'):
+                entry.get('pocsag') or entry.get('adsb') or entry.get('ism') \
+                or entry.get('dab'):
             # AIS, Orbcomm or POCSAG was switched on from the dashboard after this
             # thread started: hand the dongle over to the supervisor's
             # dedicated capture thread for the new role
@@ -1104,10 +2141,16 @@ def sdr_capture_thread(did):
             finalize_manual_rec()
             return
         run_started = time.time()
+        run_failed = False
         sock = None
         try:
+            # This dongle's satellite tracking mode decides which
+            # scheduler track (Meteor or ISS) it follows: connect tunes
+            # to that mode's park/pass frequency (see the snapshot below)
             with state.status_lock:
-                tuned_freq = state.manual_dongle_freq.get(did, state.current_frequency)
+                sat_mode = entry.get('sat_mode') or 'meteor'
+                tuned_freq = state.manual_dongle_freq.get(did,
+                                                          state.mode_freq[sat_mode])
             correction = tuning_correction(tuned_freq, did)
             # shown in the dongle cards' tuning infobox
             entry['correction'], entry['correction_src'] = correction_info(tuned_freq, did)
@@ -1116,8 +2159,22 @@ def sdr_capture_thread(did):
             # manual gain mode + gain in tenths of dB over the control
             # protocol — the rtl_tcp CLI parses -g as an int, so fractional
             # gain steps like the R820T's 29.7 dB must go through the socket
-            gain_db = SDR_DONGLE_GAIN.get(did, SDR_GAIN)
-            if entry.get('usb_idx') is not None:
+            gain_db = dongle_gain_db(did)
+            # Direct sampling only below the tuner's 24 MHz floor — that
+            # is the only band where it is meaningful. Gating on the
+            # tuned frequency (not just the persisted flag) keeps the
+            # daemon from staying locked in Q-ADC direct mode when the
+            # dongle switches to a dedicated role or a satellite pass
+            # (all VHF/UHF): the reconnect then sends 0x09=0 and the
+            # tuner takes over again (2026-11-11 bug report)
+            # Blog V4/V4L receive HF natively via their upconverter and
+            # yield NO results in direct sampling mode (rtl-sdr.com V4L
+            # guide) — never send 0x09=2 to them
+            v4l = 'Blog V4' in (entry.get('usb_name') or '')
+            direct = (bool(entry.get('direct_sample'))
+                      and tuned_freq < 24_000_000
+                      and not v4l)
+            if entry.get('usb_idx') is not None and not direct:
                 # Local USB dongle: rtl_sdr streams raw u8 IQ on stdout.
                 # It cannot be retuned while running — a band switch
                 # breaks the read loop and respawns it at the new
@@ -1132,7 +2189,25 @@ def sdr_capture_thread(did):
                 state.log_console(f"Connected to USB dongle {did} (device {entry['usb_idx']}, rtl_sdr), tuned {freq_str}Hz (offset +{SDR_OFFSET_HZ + correction}Hz, DC spike displaced), gain={gain_db or 'auto'}dB")
                 reader = _IQReader(_PipeRecv(proc.stdout), IQ_BLOCK)
             else:
-                sock, tuner_type, gain_count = _rtl_tcp_connect(entry['host'], entry['port'], gain_db)
+                if entry.get('usb_idx') is not None:
+                    # Direct sampling on a local USB dongle: the rtl_sdr
+                    # CLI has no direct-sampling flag, so run a private
+                    # rtl_tcp on 127.0.0.1 and drive it over the control
+                    # protocol (command 0x09) like the remote dongles
+                    spawned = _spawn_local_rtl_tcp(entry)
+                    if spawned is None:
+                        raise RuntimeError('rtl_tcp not available for direct sampling on this host')
+                    proc, lport = spawned
+                    entry['proc'] = proc
+                    host, port = '127.0.0.1', lport
+                else:
+                    host, port = entry['host'], entry['port']
+                sock, tuner_type, gain_count = _rtl_tcp_connect(
+                    host, port, gain_db, direct=direct,
+                    # re-assert only when ON: off is the daemon default, and
+                    # sending 0x0e=0 on every connect would needlessly add a
+                    # command to the reconnect path
+                    bias_tee=True if entry.get('bias_tee') else None)
                 # Explicit tune on connect: the rtl_tcp daemon serves
                 # whatever frequency it last held — normally this
                 # dongle's previous session (a plain reconnect), but
@@ -1141,28 +2216,45 @@ def sdr_capture_thread(did):
                 _rtl_tcp_set(sock, RTL_TCP_SET_FREQ, tuned_freq + SDR_OFFSET_HZ + correction)
                 entry['sock'] = sock
                 entry['connected'] = True
-                entry['tuner'] = TUNER_NAMES.get(tuner_type, f'rtl_tcp type {tuner_type}')
-                entry['last_data'] = time.time()
-                if primary:
-                    state.log_console(f"Connected to rtl_tcp {did} (primary, tuner {entry['tuner']}, {gain_count} gain steps), tuned {freq_str}Hz (offset +{SDR_OFFSET_HZ + correction}Hz, DC spike displaced), gain={gain_db or 'auto'}dB")
+                # Remote dongles carry no USB identity of their own — ask
+                # the prawntenna manager which model serves this port (once)
+                if not entry.get('usb_name') and entry.get('usb_idx') is None:
+                    ident = _manager_dongle_name(entry['host'], entry['port'])
+                    if ident:
+                        entry['usb_name'], entry['usb_serial'] = ident
+                # Tuner label: the rtl_tcp handshake reports the R820T id
+                # even for the Blog V4L (its R828S masquerades as R820T on
+                # I2C), so the V4/V4L models are recognized by USB product
+                # string instead
+                model = entry.get('usb_name') or ''
+                if 'V4L' in model:
+                    chip = 'R828S (Blog V4L)'
+                elif 'Blog V4' in model:
+                    chip = 'R828D (Blog V4)'
                 else:
-                    state.log_console(f"Connected to rtl_tcp {did} (dongle, tuner {entry['tuner']}), tuned {freq_str}Hz")
+                    chip = TUNER_NAMES.get(tuner_type, f'rtl_tcp type {tuner_type}')
+                entry['tuner'] = chip + (' + DIRECT Q-ADC' if direct else '')
+                entry['last_data'] = time.time()
+                src = f"USB dongle {did} via local rtl_tcp :{lport}" if entry.get('usb_idx') is not None else f"rtl_tcp {did}"
+                if primary:
+                    state.log_console(f"Connected to {src} (primary, tuner {entry['tuner']}, {gain_count} gain steps), tuned {freq_str}Hz (offset +{SDR_OFFSET_HZ + correction}Hz, DC spike displaced), gain={gain_db or 'auto'}dB")
+                else:
+                    state.log_console(f"Connected to {src} (dongle, tuner {entry['tuner']}), tuned {freq_str}Hz")
                 reader = _IQReader(sock, IQ_BLOCK)
-            last_history_append = 0.0
-            block_count = 0
             record_name = None
 
             while True:
-                # A remove/role-switch can land while this thread was
+                # A remove/role-switch/pause can land while this thread was
                 # in its reconnect backoff (the socket close missed it)
                 # — without this check the thread would reconnect as
                 # a ghost and hold the dongle forever
-                if entry.get('closed') or entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') or \
-                entry.get('pocsag') or entry.get('adsb'):
+                if entry.get('closed') or entry.get('paused') or entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') or \
+                entry.get('pocsag') or entry.get('adsb') or entry.get('ism') or entry.get('dab'):
                     break
                 raw = reader.read_batch(CAPTURE_BATCH)
                 if raw is None:
                     state.log_console(f"IQ stream ended (dongle {did}), reconnecting...", "warn")
+                    run_failed = True
                     break
                 if entry['iq'] is not None:
                     try:
@@ -1189,19 +2281,32 @@ def sdr_capture_thread(did):
                 # them — the WAV then got the NEW satellite's name while the
                 # dongle stayed on the OLD frequency, and the retune test
                 # below never fired again for that pass.
+                # Per tracking mode (meteor / iss): this dongle follows its
+                # own mode's track — frequency, pass name, Doppler — so two
+                # dongles in different modes can record two overlapping
+                # passes at once. The mode itself is read outside the lock:
+                # set_dongle_sat_mode only flips it between captures and a
+                # mid-block flip just means the next block sees it.
+                sat_mode = entry.get('sat_mode') or 'meteor'
                 with state.status_lock:
                     override = did in state.manual_dongle_freq
-                    freq_now = state.manual_dongle_freq.get(did, state.current_frequency)
-                    sat_now = state.current_sat_name
-                    pass_active = state.is_pass_active
+                    freq_now = state.manual_dongle_freq.get(did, state.mode_freq[sat_mode])
+                    sat_now = state.mode_sat_name[sat_mode]
+                    pass_active = state.mode_pass[sat_mode] is not None
                     rec_paused = state.recordings_paused
-                    dop_hz, dop_freq = state.doppler_hz, state.doppler_freq_hz
+                    dop_hz = state.mode_doppler_hz[sat_mode]
+                    dop_freq = state.mode_doppler_freq_hz[sat_mode]
                     bw_hz = state.manual_dongle_bw.get(did)
                     manual_rec = did in state.manual_recording
 
-                # Offset-shift the baseband once: satellite to 0 Hz, DC spike
-                # displaced to +SDR_OFFSET_HZ. Shared by waterfall FFT and demod.
+                # Cancel the DC spike (LO leakage at 0 Hz) in software before
+                # anything else — gr-correctiq-style, so it never reaches the
+                # waterfall or the demod (the offset below only displaces it).
+                # Shared by waterfall FFT and demod.
                 c = iq_to_complex(raw)
+                c = dc_remove(c, dst)   # no-op when config DC_REMOVE is False
+                # Offset-shift the baseband once: satellite to 0 Hz, residual
+                # DC displaced to +SDR_OFFSET_HZ. Shared by waterfall FFT and demod.
                 c = frequency_shift(c, SDR_OFFSET_HZ, SDR_RATE, dst)
 
                 # Live Doppler correction (scheduler-computed during passes):
@@ -1214,74 +2319,10 @@ def sdr_capture_thread(did):
                     dop_hz = 0
                 c = doppler_shift(c, dop_hz, SDR_RATE, dst)
 
-                # FFT for waterfall + signal strength: one row per
-                # FFT_EVERY-th block of the batch (see FFT_EVERY — CPU
-                # budget, not display needs)
-                block_count += CAPTURE_BATCH
-                for k in range(0, len(c) // FFT_SIZE, FFT_EVERY):
-                    try:
-                        window = _get_fft_window()
-                        windowed = c[k * FFT_SIZE:(k + 1) * FFT_SIZE] * window
-                        fft_result = np.fft.fftshift(np.fft.fft(windowed))
-                        magnitude = np.abs(fft_result)
-                        center = len(magnitude) // 2
-                        # signal metric: ~+/-18.75 kHz around the tracked
-                        # carrier (constant Hz width, so signal peaks stay
-                        # comparable across SDR_RATE changes)
-                        half = max(1, round(18750 / (SDR_RATE / FFT_SIZE)))
-                        band = float(magnitude[center-half:center+half].mean())
-                        with entry['lock']:
-                            entry['signal'] = band
-                            # Raw (pre-normalization) row for the scanner
-                            # (scan.py): peak/floor detection and the
-                            # recorded-bandwidth fit need true magnitudes;
-                            # the waterfall row below is display-scaled
-                            entry['last_mag'] = magnitude.astype(np.float32)
-                            entry['last_mag_ts'] = now_ts
-                        if primary:
-                            with state.signal_lock:
-                                state.signal_strength = band
-                                if entry['is_recording']:
-                                    state.pass_signal_peak = max(state.pass_signal_peak, band)
-                                if now_ts - last_history_append >= 1.0:
-                                    last_history_append = now_ts
-                                    state.signal_history.append(band)
-                        # dBFS row for the WebSocket feed: absolute
-                        # per-bin level, computed BEFORE the display
-                        # normalization below (which rescales to the
-                        # row max and destroys level - useless for a
-                        # spectrum display with contrast/range/offset
-                        # controls). Full scale: a +/-127.5 amplitude
-                        # sine, Hann-windowed, peaks at sum(window)/2
-                        # = 0.25 * FFT_SIZE of |X|. Runs for EVERY
-                        # dongle - this block was once mis-indented
-                        # under the primary-only signal history, which
-                        # silently froze every non-primary dongle's
-                        # waterfall (signal updated, rows never grew).
-                        db_row = (20 * np.log10(
-                            np.maximum(magnitude, 1e-6)
-                            / (31.875 * FFT_SIZE)) * 10).astype(np.int16).tobytes()
-                        # Display normalization by the row max. The DC
-                        # spike at +SDR_OFFSET_HZ is a mild artifact on
-                        # both current dongles (~2x the noise floor,
-                        # never the row max - measured 2026-10-08 from
-                        # raw IQ), so it needs no special-casing; the
-                        # blanking that used to live here existed for
-                        # the removed FC0013, whose spike saturated at
-                        # 7x its strongest signal.
-                        peak = magnitude.max()
-                        if peak > 0:
-                            magnitude *= 255.0 / peak
-                        row = magnitude.astype(int).tolist()
-                        with entry['lock']:
-                            entry['waterfall'].append(row)
-                            entry['wf_db'].append(db_row)
-                            entry['wf_db_seq'] += 1
-                            mm = entry.get('manual_meta')
-                            if mm is not None:
-                                mm['wf'].append(db_row)
-                    except Exception:
-                        pass
+                # Hand the shifted batch to the dongle's waterfall FFT
+                # thread (rows, signal, history) — the capture loop stays
+                # free for demodulation and the recording writes.
+                _wf_enqueue(entry, c)
 
                 # Retune when this dongle's target frequency changes (idle
                 # park -> pass band, e.g. 137 MHz -> 437 MHz ISS; a manual
@@ -1317,11 +2358,13 @@ def sdr_capture_thread(did):
                             with state.status_lock:
                                 state.manual_recording.pop(did, None)
                             finalize_manual_rec()
-                        if entry.get('usb_idx') is not None:
+                        if entry.get('usb_idx') is not None and not direct:
                             # rtl_sdr cannot retune live: break to the
                             # reconnect loop, which respawns it on the
                             # new frequency (the running WAV is closed
-                            # above, exactly like the rtl_tcp path)
+                            # above, exactly like the rtl_tcp path).
+                            # In direct-sampling mode the source is a
+                            # local rtl_tcp, which retunes live below.
                             if primary:
                                 state.log_console(f"Retuning (restart): {tuned_freq} Hz -> {freq_now} Hz ({sat_now})")
                             break
@@ -1373,33 +2416,9 @@ def sdr_capture_thread(did):
                     finalize_manual_rec()
 
                 # Demodulate the batch (every dongle: each feeds its own
-                # live audio ring and its own WAV). Mode dispatch:
-                # - manual per-dongle override (state.manual_dongle_mode),
-                #   else auto: AM on the airband voice segment, FM
-                #   everywhere else (broadcast FM and NFM satellites)
-                # - FM: broadcast tunes deviate ±75 kHz, so the whole ±120
-                #   kHz capture band is demodulated and only the audio is
-                #   low-passed; satellite SSTV keeps the narrow 22 kHz.
-                # - AM/SSB/CW: channel low-pass + demodulator (dsp.py);
-                #   demod channel width = the manual per-dongle override
-                #   (bw_hz) if set, else the mode default.
-                try:
-                    mode = state.manual_dongle_mode.get(did)
-                    if mode is None:
-                        mode = 'am' if AIRBAND[0] <= freq_now <= AIRBAND[1] else 'fm'
-                    if mode == 'am':
-                        audio = am_demodulate(c, DECIMATION, iq_cutoff_hz=bw_hz or 10000, st=dst)
-                    elif mode in ('usb', 'lsb', 'cw'):
-                        audio = ssb_demodulate(c, DECIMATION, mode,
-                                               iq_cutoff_hz=bw_hz or (4000 if mode == 'cw' else 6000),
-                                               st=dst)
-                    elif FM_BAND[0] <= freq_now <= FM_BAND[1]:
-                        audio = fm_demodulate(c, DECIMATION, iq_cutoff_hz=bw_hz, audio_cutoff_hz=18000, st=dst)
-                    else:
-                        # Auto demod width: the narrow 22 kHz satellite default
-                        audio = fm_demodulate(c, DECIMATION, iq_cutoff_hz=bw_hz or 22000, st=dst)
-                except Exception:
-                    audio = b''
+                # live audio ring and its own WAV) — mode dispatch shared
+                # with the dedicated decode roles, see live_audio_demod.
+                audio = live_audio_demod(entry, did, c, freq_now, dst)
                 if audio:
                     state.push_live_audio(entry, audio)
                     if entry['wav'] is not None:
@@ -1414,9 +2433,11 @@ def sdr_capture_thread(did):
                             wav_retry_at = now_ts + WAV_RETRY_SECS
 
         except Exception as e:
+            run_failed = True
             if not entry.get('closed') and not entry.get('ais') \
                     and not entry.get('orbcomm') and not entry.get('paused') \
-                    and not entry.get('pocsag') and not entry.get('adsb'):   # a removed/role-switched/paused dongle's socket is
+                    and not entry.get('pocsag') and not entry.get('adsb') \
+                    and not entry.get('ism') and not entry.get('dab'):   # a removed/role-switched/paused dongle's socket is
                 state.log_console(f"SDR thread error (dongle {did}): {e}", "error")  # closed under the thread — not an error
         entry['connected'] = False
         entry['sock'] = None
@@ -1428,15 +2449,20 @@ def sdr_capture_thread(did):
         finalize_manual_rec()
         if entry.get('closed') or entry.get('ais') or entry.get('orbcomm') \
                 or entry.get('aprs') or entry.get('pocsag') or entry.get('adsb') \
-                or entry.get('paused'):
+                or entry.get('ism') or entry.get('dab') or entry.get('paused'):
             # a removed/role-switched/paused dongle never reconnects;
             # a dongle removed mid-backoff also needs its WAV closed here
             close_wav()
             return
+        # A failed run on a remote dongle: ask the prawntenna manager to
+        # republish it if its rtl_tcp is gone (see _manager_republish) —
+        # the manager kills a wedged rtl_tcp but never restarts it, so
+        # without this the retry loop below hammers a dead port forever.
+        if run_failed and entry.get('usb_idx') is None:
+            _manager_republish(entry['host'], entry['port'])
         # Backoff when the rtl_tcp server stays unreachable (daemon down,
         # host off, network drop): 5 s doubling up to 15 s, reset after a
-        # stable run. The prawntenna manager (see its API.md) kills a
-        # wedged rtl_tcp and republishes the same port within ~30 s, so
+        # stable run. A republished rtl_tcp is up within seconds, so
         # retrying more slowly than that only adds dead air.
         if time.time() - run_started >= 30:
             restart_backoff = 5.0

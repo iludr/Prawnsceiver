@@ -27,8 +27,25 @@ tr:hover td { background: #16213e; }
 .na { color: #555; }
 .hex { color: #555; font-size: 0.75em; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .muted { color: #666; padding: 10px; }
-#mapwrap { margin-bottom: 14px; }
+#toprow { display: flex; gap: 14px; align-items: flex-start; }
+#mapwrap { flex: 1 1 50%; min-width: 0; margin-bottom: 14px; }
+#regwrap { flex: 1 1 50%; min-width: 0; }
+#regwrap .regscroll { max-height: 460px; overflow: auto; border: 1px solid #0f3460; border-radius: 4px; }
+/* sticky callsign column: always visible while scrolling right */
+#regwrap .regscroll td.cs, #regwrap .regscroll th.cs { position: sticky; left: 0; z-index: 2; background: #1a1a2e; box-shadow: 1px 0 0 #0f3460; }
+#regwrap .regscroll td.ck { position: sticky; left: 0; z-index: 2; background: #1a1a2e; }
+#regwrap .regscroll td.ck + td.cs, #regwrap .regscroll th.ck + th.cs { left: 30px; }
+tr:hover td.cs, tr:hover td.ck { background: #16213e; }
+/* selected plane (registry row click <-> map marker click) */
+#regrows tr.sel td { background: #16294e; }
+#regrows tr.sel td.cs { background: #16294e; }
+.planeIcon.sel { border: 2px solid #f1c40f; border-radius: 50%; box-sizing: border-box; }
+@media (max-width: 1100px) { #toprow { flex-direction: column; } #mapwrap, #regwrap { flex: 1 1 auto; width: 100%; } }
 #mapinfo { font-size: 0.85em; color: #888; margin: 4px 0 6px; display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; }
+#mapctrl { font-size: 0.85em; color: #888; margin: 0 0 6px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#covhours { width: 140px; vertical-align: middle; }
+#covhours:disabled { opacity: 0.35; }
+#covall { vertical-align: middle; }
 #fitbtn, #trackmode-btn { background: #0f3460; color: #4da6ff; border: 1px solid #4da6ff; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; padding: 1px 8px; }
 #fitbtn:hover, #trackmode-btn:hover { background: #16294e; }
 .pgbtn { background: #0f3460; color: #4da6ff; border: 1px solid #4da6ff; border-radius: 3px; cursor: pointer; font-family: monospace; font-size: 0.9em; padding: 1px 8px; }
@@ -42,9 +59,11 @@ tr:hover td { background: #16213e; }
 .planeIcon .rot { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .planeIcon svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,0.9)); }
 .planeIcon .lbl { position: absolute; top: 26px; left: 50%; transform: translateX(-50%); white-space: nowrap; font: 10px monospace; color: #e0e0e0; text-shadow: 0 1px 2px #000, 0 0 2px #000; pointer-events: none; }
-.planeIcon.stale, .planeIcon.stale .lbl { opacity: 0.55; }
-.planeIcon.stale .lbl { font-style: italic; }
-#regwrap { margin: 16px 0 14px; }
+/* military planes blink (in their altitude color) */
+@keyframes milblink { 0%, 100% { opacity: 1; } 50% { opacity: 0.15; } }
+.planeIcon.mil .rot { animation: milblink 1s infinite; }
+.milbadge { color: #e74c3c; font-weight: bold; }
+#maplegend { font-size: 0.85em; }
 #regwrap h2 { font-size: 1.05em; color: #53d769; margin-bottom: 6px; font-weight: normal; }
 #regwrap h2 .cnt { color: #4da6ff; }
 #regwrap details { color: #4da6ff; }
@@ -78,10 +97,19 @@ tr:hover td { background: #16213e; }
     <span id="loadinfo"></span>
 </div>
 <div id="stats">Loading...</div>
+<div id="toprow">
 <div id="mapwrap">
     <div id="mapinfo">
         <span id="mapstats">map: waiting for aircraft positions…</span>
+        <span id="maplegend" title="Airborne marker color is an altitude gradient: orange = low, violet = very high (up to 45k ft). Grey = on the ground. Blinking = military (ICAO 24-bit block heuristic), in its altitude color.">legend: <span style="color:#f39c12">●</span> low alt → <span style="color:#b39ddb">●</span> high alt <span style="color:#888888">●</span> ground · blinking = military <span class="milbadge">🪖</span> · ⚫ station, rings every 50 km</span>
         <button id="fitbtn" title="Zoom/pan the map to all aircraft">&#8690; fit aircraft</button>
+    </div>
+    <div id="mapctrl">
+        <span id="covwrap" title="Convex hull of all aircraft heard within the selected window">&#129408; hull: planes heard for
+            <input type="range" id="covhours" min="1" max="24" step="1" value="24">
+            <span id="covhours-val">24 h</span>
+            <label><input type="checkbox" id="covall"> all-time</label>
+        </span>
     </div>
     <div id="map"></div>
 </div>
@@ -90,21 +118,25 @@ tr:hover td { background: #16213e; }
         <button id="trackmode-btn">&#128506; Show path on map</button>
         <span id="trackmode-hint"></span>
     </div>
-    <h2>📚 Aircraft registry — <span class="cnt" id="regcount">…</span> aircraft heard in the last 24 h, merged fields + their last 10 messages</h2>
+    <h2>📚 Aircraft registry — <span class="cnt" id="regcount">…</span> aircraft heard in the last 7 days, merged fields + message history</h2>
+    <div class="regscroll">
     <table>
     <thead><tr id="reghead">
-        <th>callsign</th><th>ICAO</th><th>alt</th><th>speed</th>
-        <th>track</th><th>v/s</th><th>position</th><th>first seen</th>
+        <th class="cs">callsign</th><th>st</th><th>🪖</th><th>ICAO</th><th>alt</th>
+        <th>speed</th><th>track</th><th>v/s</th><th>position</th><th>first seen</th>
         <th>last seen</th><th>total msgs</th><th>message history</th>
     </tr></thead>
-    <tbody id="regrows"><tr><td colspan="11" class="muted">Loading aircraft registry…</td></tr></tbody>
+    <tbody id="regrows"><tr><td colspan="13" class="muted">Loading aircraft registry…</td></tr></tbody>
     </table>
+    </div>
     <div id="regpager" style="margin-top:6px;display:none;">
         <button id="reg-prev" class="pgbtn">&#9664; newer</button>
         <span id="reg-pageinfo" style="color:#888;margin:0 8px;"></span>
         <button id="reg-next" class="pgbtn">older &#9654;</button>
     </div>
 </div>
+</div>
+<h2 style="font-size:1.05em;color:#53d769;margin:4px 0 6px;font-weight:normal;">📡 Frame log (live)</h2>
 <table><thead><tr>
     <th>time</th><th>DF</th><th>type</th><th>ICAO</th><th>callsign</th>
     <th>position</th><th>alt</th><th>speed</th><th>track</th><th>vs</th><th>raw frame</th>

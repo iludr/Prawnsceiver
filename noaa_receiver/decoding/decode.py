@@ -9,8 +9,9 @@ import time
 from .. import db
 from .. import state
 
-from ..config import RECORD_LOCAL_DIR, SDR_OFFSET_HZ, SDR_RATE, TRACKED_SATS
-from ..sdr.dsp import frequency_shift, iq_to_complex, new_state
+from ..config import (LOCAL_CARRIER_BASEBAND_HZ, RECORD_LOCAL_DIR,
+                      SDR_OFFSET_HZ, SDR_RATE, TRACKED_SATS)
+from ..sdr.dsp import dc_remove, frequency_shift, iq_to_complex, new_state
 
 # Recording names are '<sat>_<YYYYMMDD>_<HHMMSS>[-<n>][_<serial>].wav', written by
 # radio.sdr_capture_thread via sat_short_name(). The satellite part is
@@ -45,6 +46,57 @@ def satellite_from_filename(wav_path):
 def _png_path(wav_path):
     base, _ = os.path.splitext(wav_path)
     return base + '.png'
+
+
+def _keep_raw_iq(wav_path):
+    """ISS pass recordings keep their raw IQ, always (operator request
+    2026-10-23): the SSTV decode runs on the WAV audio, and the baseband
+    is the fallback when that decode has issues — it must survive every
+    decode path. Meteor IQ is deleted after a successful SatDump decode
+    (the u8 baseband is 4x the WAV with no further use there)."""
+    sat = satellite_from_filename(wav_path)
+    return sat is not None and sat.startswith('ISS')
+
+
+def _delete_raw_iq_after_success(wav_path, iq_path):
+    """Delete the raw IQ sibling of a recording whose decode SUCCEEDED.
+    The u8 baseband is 4x the WAV (a full 2.4 Msps pass is ~3.5 GB) with
+    no further use once the products are on disk — the composite, the
+    product images and the WAV carry the outcome (operator request
+    2026-10-17; extended 2026-10-29 to successes without a composite
+    image, "products only"). Deleted on SUCCESS only: a dark transmitter
+    keeps its IQ so the decode can be retried by hand. ISS IQ is NEVER
+    deleted — see _keep_raw_iq."""
+    if not os.path.exists(iq_path):
+        return
+    if _keep_raw_iq(wav_path):
+        state.log_console(f"🛰 Raw IQ kept (ISS pass, decode fallback): "
+                          f"{os.path.basename(iq_path)}")
+        return
+    try:
+        iq_mb = os.path.getsize(iq_path) / (1024 * 1024)
+        os.remove(iq_path)
+        state.log_console(f"🧹 Raw IQ deleted after successful decode: "
+                          f"{os.path.basename(iq_path)} ({iq_mb:.0f} MB) — images kept")
+    except OSError:
+        pass
+
+
+def _pass_waterfall(wav_path):
+    """Best-effort pass waterfall (analysis.waterfall.pass_waterfall) for
+    a recording whose decode produced no image — a waterfall diagram for
+    every recorded pass, even when nothing is decoded. Returns the PNG
+    path or None."""
+    try:
+        from ..analysis.waterfall import pass_waterfall
+        wf = pass_waterfall(wav_path)
+        if wf:
+            state.log_console(f"🌊 Pass waterfall written: {os.path.basename(wf)}")
+        return wf
+    except Exception as e:
+        state.log_console(f"Pass waterfall failed for "
+                          f"{os.path.basename(wav_path)}: {e}", "warn")
+        return None
 
 # ---------- decode-attempt markers ----------
 # The dashboard auto-decodes every undecoded recording on every history-page
@@ -172,6 +224,7 @@ def _centered_cf32(iq_path, shift_hz, rate=SDR_RATE):
             if not raw or len(raw) < 4096:
                 break
             c = iq_to_complex(raw)
+            c = dc_remove(c, st)   # LO/DC spike out before the shift — its skirts reach the LRPT band edge
             c = frequency_shift(c, shift_hz, rate, st)
             fout.write(c.astype(np.complex64).view(np.float32).tobytes())
     return tmp
@@ -239,7 +292,7 @@ def _measure_signal_offset(iq_path, signal_bw_hz=120_000, rate=SDR_RATE):
 
     But a plain window search is fooled by LOCAL transmitters: this
     site has a persistent ~11 kHz carrier around 137.905 MHz (Region-1
-    land mobile, ~7.5 kHz below the Meteor LRPT downlink) measuring
+    land mobile, ~7.5 kHz above the Meteor LRPT downlink) measuring
     20-40x the noise floor, which captured the measurement live
     (2026-10-10: -47.6 kHz "measured" from that carrier while a real
     LRPT signal would sit near -60 kHz; the demodulator then centered
@@ -283,12 +336,13 @@ def _measure_signal_offset(iq_path, signal_bw_hz=120_000, rate=SDR_RATE):
         # only the first quarter of the recording, so the drift test
         # saw almost no Doppler at all.
         span = max(0, size - rate * 8 * 2)
+        dst = new_state()   # dc_remove state for the spectrum slices
         for t in range(6):
             f.seek(int(span * t / 5) if span else 0)
             raw = f.read(rate * 4 * 2)
             if len(raw) < rate * 2 * 2:
                 break
-            c = iq_to_complex(raw)
+            c = dc_remove(iq_to_complex(raw), dst)
             segs = c[:len(c) // n_fft * n_fft].reshape(-1, n_fft)
             psd = np.zeros(n_fft)
             for s_ in segs:
@@ -307,16 +361,17 @@ def _measure_signal_offset(iq_path, signal_bw_hz=120_000, rate=SDR_RATE):
     # near culmination carry the downlink (see docstring).
     avg = np.max(norm, axis=0)
     
-    # SITE-SPECIFIC FIX: This site has a persistent ~11 kHz carrier around
-    # 137.905 MHz (Region-1 land mobile) that sits ~7-9 kHz away from the true
-    # Meteor LRPT downlink (~137.896-137.900 MHz). With the station's 60 kHz
-    # offset tune (dongle at 137.9725 MHz for a 137.9125 MHz target), the carrier
-    # lands at ~-67.8 kHz in the baseband, INSIDE the ~72 kHz wide LRPT signal.
-    # It dominates the power search and skews the centroid. Mask it out:
-    # zero a narrow +/-1 kHz notch around -67800 Hz to exclude it without
-    # damaging the LRPT plateau (which extends -77..-73 kHz).
-    local_carrier_hz = -67800  # baseband offset of the 137.905 MHz carrier
-    notch_bins = int(1000 / bin_hz)  # +/-1 kHz notch
+    # SITE-SPECIFIC FIX: this site has a persistent land-mobile carrier
+    # (config.LOCAL_CARRIER_NOTCH_HZ, ~137.905 MHz, 20-40x the noise floor)
+    # ~5-9 kHz above the LRPT downlink, INSIDE the ~72 kHz wide LRPT band.
+    # Its baseband position comes from the tune (config.LOCAL_CARRIER_BASEBAND_HZ
+    # = carrier - (target + SDR_OFFSET_HZ), -55 kHz for the 137.9000 tune), so
+    # a retune cannot silently misplace the notch. The carrier inflates the
+    # width-gate threshold (peak/64) and skews the centroid; zero a very
+    # narrow +/-200 Hz notch around it to dent it without damaging the
+    # LRPT plateau.
+    local_carrier_hz = LOCAL_CARRIER_BASEBAND_HZ
+    notch_bins = max(1, int(200 / bin_hz))  # +/-200 Hz notch
     carrier_bin = n_fft // 2 + int(local_carrier_hz / bin_hz)
     lo_notch = max(0, carrier_bin - notch_bins)
     hi_notch = min(len(avg), carrier_bin + notch_bins + 1)
@@ -356,7 +411,7 @@ def _measure_signal_offset(iq_path, signal_bw_hz=120_000, rate=SDR_RATE):
         return None
 
     def _centroid(psd):
-        # Excess power capped at 24 dB over the floor: a strong narrow
+        # Excess power capped at 16x the floor (~12 dB): a strong narrow
         # carrier out-powers a whole broadband plateau bin-for-bin and
         # pins the centroid (and the drift test) onto itself; the cap
         # keeps satellite plateaus and local spikes on one scale
@@ -492,6 +547,7 @@ def _satdump_decode(pipeline, iq_path, out_dir, label, shift_hz=None,
     _seed_satdump_tles()
     baseband, fmt = iq_path, 'cu8'
     tmp = None
+    wav_path = iq_path[:-len('.iq.u8')] + '.wav'
     try:
         if shift_hz:
             state.log_console(f"Centering baseband for {label}: rotating {shift_hz} Hz")
@@ -530,9 +586,11 @@ def _satdump_decode(pipeline, iq_path, out_dir, label, shift_hz=None,
                            env=env)
     except subprocess.TimeoutExpired:
         state.log_console(f"SatDump decode timed out ({label})", "warn")
+        _pass_waterfall(wav_path)   # nothing decoded - leave a waterfall
         return
     except Exception as e:
         state.log_console(f"SatDump decode error ({label}): {e}", "error")
+        _pass_waterfall(wav_path)   # nothing decoded - leave a waterfall
         return
     finally:
         if tmp is not None:
@@ -546,7 +604,6 @@ def _satdump_decode(pipeline, iq_path, out_dir, label, shift_hz=None,
     # job, but the truth is known only here (products or not). A
     # 'no products' marker keeps later auto-decodes from re-running a
     # permanently dark transmitter; Retry still can, with force.
-    wav_path = iq_path[:-len('.iq.u8')] + '.wav'
     image = _pick_product_png(out_dir)
     if image is not None:
         # Copy the composite into the flat <recording>.png slot: the
@@ -555,25 +612,17 @@ def _satdump_decode(pipeline, iq_path, out_dir, label, shift_hz=None,
         shutil.copyfile(image, iq_path[:-len('.iq.u8')] + '.png')
         state.log_console(f"🛰 SatDump decode done ({label}): {len(products)} product file(s), composite {os.path.basename(image)}")
         _write_decode_marker(wav_path, True, f"SatDump: {len(products)} products, composite {os.path.basename(image)}")
-        # The raw IQ did its job: the decode succeeded, and the u8 baseband
-        # is 4x the WAV (a full 2.4 Msps pass is ~3.5 GB) with no further
-        # use — the composite, the product images and the WAV carry the
-        # outcome (operator request 2026-10-17). Deleted on SUCCESS only:
-        # a recording whose transmitter stayed dark keeps its IQ so the
-        # decode can be retried by hand.
-        try:
-            iq_mb = os.path.getsize(iq_path) / (1024 * 1024)
-            os.remove(iq_path)
-            state.log_console(f"🧹 Raw IQ deleted after successful decode: "
-                              f"{os.path.basename(iq_path)} ({iq_mb:.0f} MB) — images kept")
-        except OSError:
-            pass
+        # The raw IQ did its job — see _delete_raw_iq_after_success.
+        _delete_raw_iq_after_success(wav_path, iq_path)
     elif products:
         state.log_console(f"🛰 SatDump decode done ({label}): {len(products)} product file(s) in {os.path.basename(out_dir)}/ (no image)")
         _write_decode_marker(wav_path, True, f"SatDump: {len(products)} product file(s) (no image)")
+        # A success without a composite image still consumed the raw IQ.
+        _delete_raw_iq_after_success(wav_path, iq_path)
     else:
         state.log_console(f"SatDump produced no products ({label}) - signal too weak or transmitter off", "warn")
         _write_decode_marker(wav_path, False, "SatDump produced no products - signal too weak or transmitter off")
+        _pass_waterfall(wav_path)   # nothing decoded - leave a waterfall
 
 def _decode_iq(wav_path, pipeline, suffix, force=False):
     """SatDump decode of the raw IQ sibling of a recording. Returns
@@ -677,6 +726,10 @@ def decode_recording(wav_path, force=False):
         else:
             result = (False, None, f'{sat} has no decoder in this station')
         _write_decode_marker(wav_path, result[0], result[2] or 'decoded')
+        if not result[0]:
+            # Nothing decoded - leave the pass waterfall behind so the
+            # history shows what the receiver saw (see _pass_waterfall)
+            _pass_waterfall(wav_path)
         return result
     finally:
         # NOTE: a background SatDump run keeps its OWN entry (registered

@@ -65,6 +65,66 @@ from ..config import (ADSB_AIRCRAFTS_SAVE_SECS, ADSB_AIRCRAFT_TTL_SECS,
                       ADSB_RECENT_MSGS, FFT_SIZE, IQ_BLOCK, LAT, LON,
                       SDR_GAIN, SDR_OFFSET_HZ, SDR_RATE)
 
+# ---------- military aircraft heuristic (ICAO 24-bit address blocks) ----------
+
+# Military air arms mostly fly on transponder addresses from their
+# country's MILITARY sub-allocation of the ICAO 24-bit block — the
+# heuristic the ADS-B community uses to flag military traffic on the
+# transponder ID alone. The ranges below are the volunteer-maintained
+# list tar1090-db ships (ranges.json, "military"), same source tar1090
+# itself uses. Inclusive [start, end] hex ranges.
+MILITARY_ICAO_RANGES = (
+    (0xADF7C8, 0xAFFFFF),   # US military (block tail incl. the AE**** USAF range)
+    (0x010070, 0x01008F),
+    (0x0A4000, 0x0A4FFF),
+    (0x33FF00, 0x33FFFF),   # NATO
+    (0x350000, 0x37FFFF),
+    (0x3AA000, 0x3AFFFF),   # France military
+    (0x3B7000, 0x3BFFFF),
+    (0x3EA000, 0x3EBFFF),
+    (0x3F4000, 0x3FBFFF),   # Germany military (Luftwaffe)
+    (0x400000, 0x40003F),   # UK military/special
+    (0x43C000, 0x43CFFF),   # UK military (RAF)
+    (0x444000, 0x446FFF),
+    (0x44F000, 0x44FFFF),
+    (0x457000, 0x457FFF),
+    (0x45F400, 0x45F4FF),
+    (0x468000, 0x4683FF),
+    (0x473C00, 0x473C0F),
+    (0x478100, 0x4781FF),
+    (0x480000, 0x480FFF),
+    (0x48D800, 0x48D87F),
+    (0x497C00, 0x497CFF),
+    (0x498420, 0x49842F),
+    (0x4B7000, 0x4B7FFF),
+    (0x4B8200, 0x4B82FF),
+    (0x70C070, 0x70C07F),
+    (0x710258, 0x71028F),
+    (0x710380, 0x71039F),
+    (0x738A00, 0x738AFF),
+    (0x7CF800, 0x7CFAFF),   # Australia military (RAAF)
+    (0x800200, 0x8002FF),
+    (0xC20000, 0xC3FFFF),   # Canada military (RCAF)
+    (0xE40000, 0xE41FFF),
+)
+
+
+from .adsb_countries import icao_country
+
+
+def is_military_icao(icao):
+    """True when the ICAO 24-bit address (the Mode S transponder ID, 6
+    hex digits) falls in a military/government block
+    (MILITARY_ICAO_RANGES). A heuristic, not proof: some military
+    aircraft use civil-looking addresses and some civil operators sit
+    in these blocks — the dashboard marks it as a strong hint."""
+    try:
+        n = int(str(icao).strip(), 16)
+    except (TypeError, ValueError):
+        return False
+    return any(lo <= n <= hi for lo, hi in MILITARY_ICAO_RANGES)
+
+
 # ---------- Mode S framing / CRC primitives ----------
 
 BITS_LONG = 112                     # extended squitter / long replies
@@ -75,6 +135,14 @@ _ADSB_DFS = (17, 18)                # extended squitter
 
 assert SDR_RATE >= 2_000_000, "ADS-B PPM demod needs >= 2 samples per us"
 SPS = SDR_RATE / 1e6                # samples per microsecond (2.4 at 2.4 Msps)
+
+
+def _add_country(a):
+    """Attach country/country_code (ICAO block heuristic) to one
+    aircraft dict, like the military flag."""
+    c, cc = icao_country(a["icao"])
+    a["country"] = c
+    a["country_code"] = cc
 
 
 def crc24(bits):
@@ -362,7 +430,10 @@ def handle_message(d, demod_st=None):
     frames — no callsign, altitude, position, direction or velocity —
     keep the live table's presence and counters but are not written
     to the message log, the raw frame feed or the registry's recent
-    list (operator request 2026-10-19).
+    list (operator request 2026-10-19). Positions beyond
+    ADSB_COVERAGE_MAX_KM of the station are discarded as bad decodes
+    (garbage CPR pairs decode anywhere on the globe; the station
+    hears ADS-B only to the radio horizon).
     """
     now = time.time()
     icao = d["icao"]
@@ -407,8 +478,16 @@ def handle_message(d, demod_st=None):
             #    within 180 NM (45 NM surface) of the reference, so
             #    results farther out are discarded; phantoms inside
             #    that window are unavoidable single-message risks —
-            #    the next pair corrects them (measured: the book's
-            #    680 km example seeded a phantom, the pair fixed it)
+            #    the next pair corrects them when it decodes inside
+            #    the plausibility gate below (measured: a ~455 km
+            #    aircraft's pair fixed its seeded phantom; the book's
+            #    680 km example pair is beyond the gate)
+            # 4) plausibility gate on every accepted position: a
+            #    garbage global pair decodes anywhere on the globe
+            #    (measured live 2026-10-20: 67.5N/9.6W and 31N/31.8E),
+            #    but the station hears ADS-B only to the radio
+            #    horizon — beyond ADSB_COVERAGE_MAX_KM it is a bad
+            #    decode, not a fix (the coverage hull gates the same)
             other = cpr.get(1 - odd)
             if other is not None \
                     and now - other[2] <= CPR_MAX_PAIR_SECS \
@@ -431,6 +510,13 @@ def handle_message(d, demod_st=None):
                                                 LAT, LON) \
                         > (80.0 if surface else 333.0):
                     pos = None   # outside the local-decode validity window
+            if pos is not None and _haversine_km(LAT, LON, pos[0],
+                                                 pos[1]) \
+                    > ADSB_COVERAGE_MAX_KM:
+                # beyond the radio horizon: a bad decode (garbage CPR
+                # pair), not a fix. The CPR pair state is kept, so a
+                # later valid pair still decodes.
+                pos = None
             cpr[odd] = (d["cpr"][0], d["cpr"][1], now, surface)
         for k, v in d.items():
             if k in ("cpr", "df", "tc", "hex", "allcall", "known_only"):
@@ -499,10 +585,9 @@ _log_lock = threading.Lock()
 _log_appends = 0
 
 
-def log_message(entry):
-    """Append one decoded frame to the station database; trimmed to the
-    last ADSB_LOG_KEEP_HOURS. Database failures never take the capture
-    thread down."""
+def _log_message_write(entry):
+    """The actual INSERT — runs on the I/O thread, never on the
+    decode/capture path (see io.py)."""
     global _log_appends
     with _log_lock:
         try:
@@ -517,6 +602,15 @@ def log_message(entry):
                                 (time.time() - ADSB_LOG_KEEP_HOURS * 3600,))
         except Exception as e:
             state.log_console(f"ADS-B log write failed: {e}", "warn")
+
+
+def log_message(entry):
+    """Append one decoded frame to the station database; trimmed to the
+    last ADSB_LOG_KEEP_HOURS. Enqueued to the I/O thread — a slow disk
+    must not stall the decode path or the WebSocket loop. Database
+    failures never take the caller down."""
+    from .. import io
+    io.submit(_log_message_write, entry)
 
 
 def adsb_log(count=200):
@@ -573,7 +667,7 @@ def _haversine_km(lat1, lon1, lat2, lon2):
     return 2 * 6371.0 * asin(sqrt(a))
 
 
-def coverage_hull():
+def coverage_hull(hours=None):
     """Convex hull (lat/lon ring) of the position of EVERY aircraft
     in the persistent registry — the 'area where planes were heard'
     the ADS-B map draws as its coverage shape (instead of one gray
@@ -587,6 +681,11 @@ def coverage_hull():
     2026-10-20). The registry is the station's all-time memory; each
     aircraft contributes its latest decoded position.
 
+    hours: when set (dashboard slider), only aircraft HEARD within the
+    last `hours` hours contribute (last_seen window) — a windowed hull
+    breathes by design and shows the CURRENT antenna's reach, e.g.
+    right after an antenna change. None keeps the all-time hull.
+
     Positions are gated by physical plausibility: a ground station at
     LAT/LON hears ADS-B out to the radio horizon (~400 km for a plane
     at 40 kft), so anything beyond ADSB_COVERAGE_MAX_KM is a bad CPR
@@ -596,11 +695,14 @@ def coverage_hull():
     Egypt. The hull itself is Andrew's monotone chain in plain
     lat/lon space, plenty accurate at the few-hundred-km scale.
     """
+    cutoff = (time.time() - hours * 3600.0) if hours and hours > 0 else None
     pts = []
     for r in db.query("SELECT data FROM adsb_aircrafts"):
         try:
             a = json.loads(r["data"])
         except ValueError:
+            continue
+        if cutoff is not None and (a.get("last_seen") or 0) < cutoff:
             continue
         lat, lon = a.get("lat"), a.get("lon")
         if lat is None or lon is None:
@@ -627,33 +729,56 @@ def coverage_hull():
         upper.append(p)
     ring = lower[:-1] + upper[:-1]
     return {"hull": [[la, lo] for la, lo in ring],
-            "points": len(pts)}
+            "points": len(pts), "hours": hours}
 
 
 # ---------- persistent aircraft registry (every aircraft ever seen) ------
 
 _aircrafts_file_lock = threading.Lock()
 _aircrafts_save_at = 0.0
+_registry_loaded = False   # load_aircrafts() succeeded; guards the
+                           # DELETE in save_aircrafts() — it must
+                           # never wipe the table on a registry that
+                           # failed to load
 
 
 def load_aircrafts():
-    """Startup: restore the every-aircraft-ever registry."""
+    """Startup: restore the every-aircraft-ever registry.
+
+    One corrupt row must not abort the load (2026-10-21 review: it
+    reset the registry to empty, and the next save's DELETE then wiped
+    the whole table): rows load with per-row tolerance, and a row
+    that fails to parse is cleaned out of the table by the next save.
+    """
+    global _registry_loaded
+    _registry_loaded = False
     try:
         rows = db.query("SELECT data FROM adsb_aircrafts")
-        with state.adsb_lock:
-            state.adsb_aircrafts_all = {}
-            for r in rows:
-                a = json.loads(r["data"])
-                if isinstance(a, dict) and "icao" in a:
-                    state.adsb_aircrafts_all[a["icao"]] = a
-        state.log_console(f"✈️ ADS-B aircraft registry: "
-                          f"{len(state.adsb_aircrafts_all)} aircraft ever "
-                          f"received, restored from the database")
     except Exception as e:
         state.log_console(f"ADS-B aircraft registry could not be loaded: "
                           f"{e}", "warn")
         with state.adsb_lock:
             state.adsb_aircrafts_all = {}
+        return
+    loaded = {}
+    bad_rows = 0
+    for r in rows:
+        try:
+            a = json.loads(r["data"])
+        except ValueError:
+            bad_rows += 1
+            continue
+        if isinstance(a, dict) and "icao" in a:
+            loaded[a["icao"]] = a
+    with state.adsb_lock:
+        state.adsb_aircrafts_all = loaded
+    _registry_loaded = True
+    if bad_rows:
+        state.log_console(f"ADS-B aircraft registry: {bad_rows} corrupt "
+                          f"row(s) skipped", "warn")
+    state.log_console(f"✈️ ADS-B aircraft registry: "
+                      f"{len(state.adsb_aircrafts_all)} aircraft ever "
+                      f"received, restored from the database")
 
 
 def save_aircrafts():
@@ -671,7 +796,11 @@ def save_aircrafts():
                                  json.dumps(a, separators=(",", ":")),
                                  time.time()))
                 icaos = [a["icao"] for a in snapshot]
-                if icaos:
+                if icaos and _registry_loaded:
+                    # mirror memory to the table — but only on a
+                    # registry that actually loaded: on a failed load
+                    # this DELETE would wipe every aircraft ever
+                    # (2026-10-21 review)
                     cur.execute("DELETE FROM adsb_aircrafts WHERE icao"
                                 " NOT IN (%s)" % ",".join("?" * len(icaos)),
                                 icaos)
@@ -688,20 +817,57 @@ def _maybe_save_aircrafts():
     if now < _aircrafts_save_at:
         return
     _aircrafts_save_at = now + ADSB_AIRCRAFTS_SAVE_SECS
-    save_aircrafts()
+    from .. import io
+    io.submit(save_aircrafts)
 
 
-def aircrafts_registry():
+def registry_signature():
+    """Cheap change signature for the WS push of adsb_aircrafts: the
+    SET of ICAOs inside the registry window. Changes exactly when a
+    new plane is heard (enters) or one drops out of the window, so the
+    topic can be pushed immediately instead of on a fixed cadence."""
+    now = time.time()
+    with state.adsb_lock:
+        return tuple(sorted(a["icao"] for a in state.adsb_aircrafts_all.values()
+                            if now - a.get("last_seen", 0)
+                            <= ADSB_REGISTRY_WINDOW_SECS))
+
+
+def aircrafts_registry(include_recent=True):
     """Snapshot for /adsb_aircrafts.json: aircraft heard within
     ADSB_REGISTRY_WINDOW_SECS, newest activity first. The registry in
     memory (and the adsb_aircrafts table behind it) keeps every
-    aircraft ever received — older ones just drop off the page."""
+    aircraft ever received — older ones just drop off the page. Every
+    entry carries the military flag and country (ICAO 24-bit block
+    heuristics). With include_recent=False the per-aircraft message
+    history is left out (WS push / initial load slim it — the page
+    fetches it per aircraft from /adsb_msgs.json on expand); the slim
+    variant copies the dicts so the live state keeps its history."""
     now = time.time()
     with state.adsb_lock:
-        return sorted((a for a in state.adsb_aircrafts_all.values()
-                        if now - a.get("last_seen", 0)
-                        <= ADSB_REGISTRY_WINDOW_SECS),
-                      key=lambda a: -a.get("last_seen", 0))
+        acs = sorted((a for a in state.adsb_aircrafts_all.values()
+                      if now - a.get("last_seen", 0)
+                      <= ADSB_REGISTRY_WINDOW_SECS),
+                     key=lambda a: -a.get("last_seen", 0))
+        if include_recent:
+            for a in acs:
+                a["military"] = is_military_icao(a["icao"])
+                _add_country(a)
+            return acs
+        out = []
+        for a in acs:
+            b = {k: v for k, v in a.items() if k != "recent"}
+            b["military"] = is_military_icao(a["icao"])
+            _add_country(b)
+            out.append(b)
+        return out
+
+
+def aircraft_messages(icao):
+    """One aircraft's recent message history (for /adsb_msgs.json)."""
+    with state.adsb_lock:
+        a = state.adsb_aircrafts_all.get(icao)
+        return list(a.get("recent", [])) if a else []
 
 
 def prune_aircrafts():
@@ -715,17 +881,23 @@ def prune_aircrafts():
 
 
 def adsb_status():
-    """Snapshot for /adsb.json: aircraft table, demod stats, raw frames."""
+    """Snapshot for /adsb.json: aircraft table, demod stats, raw frames.
+    Every aircraft carries the military flag (ICAO 24-bit block
+    heuristic) so the map can highlight military traffic."""
     prune_aircrafts()
     with state.adsb_lock:
         aircraft = sorted(state.adsb_aircrafts.values(),
                           key=lambda a: -a.get("last_seen", 0))
+        for a in aircraft:
+            a["military"] = is_military_icao(a["icao"])
+            _add_country(a)
         raw = list(state.adsb_raw)
         stats = dict(state.adsb_stats)
         enabled = state.adsb_enabled
         serial = state.adsb_dongle
     return {"enabled": enabled, "dongle": serial,
             "freq_mhz": round(ADSB_CENTER_HZ / 1e6, 1),
+            "station": {"lat": LAT, "lon": LON},
             "stats": stats, "aircraft": aircraft, "raw": raw}
 
 
@@ -747,12 +919,17 @@ def adsb_status():
 # Failed (pattern-passing but CRC-rejected) candidates a single batch
 # may work through before giving up on the rest of it: each failure
 # costs up to 10 grid phases of slice+CRC (~0.15 ms). A failure skips
-# the whole would-be frame span — the data section of an undecodable
-# frame otherwise spawns dozens of failing ghost candidates (measured:
+# past the would-be frame's data section — an undecodable frame
+# otherwise spawns dozens of failing ghost candidates (measured:
 # 65k/s of candidates collapse to ~3700/s), so the cap is rarely
-# reached at all; when it is, the batch's tail is dropped.
+# reached at all; when it is, the batch's tail is dropped. The skip is
+# the SHORT span (156 samples): long enough to cover a short reply's
+# data section, short enough that a real frame starting right behind
+# the rejected candidate still decodes (the long span ate 57 us of
+# real frames after every noise candidate).
 _MAX_FAIL_CANDIDATES = 16
 _SAMPLES_LONG = int(np.ceil((8 + BITS_LONG) * SPS)) + 2
+_SAMPLES_SHORT = int(np.ceil((8 + BITS_SHORT) * SPS)) + 2
 _TAIL = _SAMPLES_LONG   # carry across blocks: a frame can straddle two
 
 
@@ -822,10 +999,10 @@ def decode_batch(mag, st):
     arbitrates over 10 quarter-sample grid phases) -> bit slicing ->
     CRC/DF dispatch (long frame first, short-reply CRC on the same
     112-bit slice as fallback). Frames do not overlap: an accepted
-    frame skips the scan past its end, a rejected candidate skips its
-    whole would-be span, and the absolute sample counter keeps the
-    block tail (a frame can straddle two batches) from being decoded
-    twice.
+    frame skips the scan past its end (the short span for a short
+    reply), a rejected candidate skips past its would-be data
+    section, and the absolute sample counter keeps the block tail (a
+    frame can straddle two batches) from being decoded twice.
     """
     mag = np.asarray(mag, dtype=np.float64)
     prev_tail = st["tail"]
@@ -901,14 +1078,21 @@ def decode_batch(mag, st):
                 handle_message(d, st)
                 out.append(d)
                 hit = True
-                last_end = q_abs + _SAMPLES_LONG
+                # skip past the accepted frame's end — the SHORT span
+                # for a short reply (DF0/4/5/11, 64 us): the long span
+                # here ate every real frame starting within 57 us
+                # after an all-call (most of the frames are all-calls)
+                last_end = q_abs + (_SAMPLES_SHORT
+                                    if len(hexbits) == BITS_SHORT
+                                    else _SAMPLES_LONG)
                 break
         if not hit:
             st["bad"] += 1
-            # skip the whole would-be frame span: the data section of
-            # an undecodable frame spawns dozens of ghost candidates
-            # (measured: 65k candidates/s collapse to ~3.7k/s)
-            last_end = q_abs + _SAMPLES_LONG
+            # skip past the would-be frame's data section (see the
+            # _MAX_FAIL_CANDIDATES note): the short span covers a
+            # short reply's ghosts and keeps the kill window after a
+            # noise candidate at ~57 us instead of ~121 us
+            last_end = q_abs + _SAMPLES_SHORT
             fails += 1
             if fails >= _MAX_FAIL_CANDIDATES:
                 # Pathological noise: each failed candidate costs up to
@@ -958,10 +1142,11 @@ def adsb_capture_thread(did):
     switched to the ADS-B role. Mirrors the POCSAG capture thread's
     connection lifecycle (handshake, gain, retune on connect, reconnect
     with backoff, role handover)."""
-    from ..sdr.dsp import iq_to_complex
-    from ..sdr.radio import (_IQReader, _PipeRecv, push_wf_row,
+    from ..sdr.dsp import dc_remove, iq_to_complex
+    from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db, push_wf_row,
+                             live_audio_demod, new_state,
                              _kill_rtl_sdr, _rtl_tcp_connect, _spawn_rtl_sdr,
-                             CAPTURE_BATCH, FFT_EVERY,
+                             CAPTURE_BATCH, FFT_EVERY, fft_offsets,
                              RTL_TCP_SET_FREQ, TUNER_NAMES, _rtl_tcp_set)
 
     entry = state.sdrs[did]
@@ -984,6 +1169,7 @@ def adsb_capture_thread(did):
         state.adsb_stats = {}
     st = new_demod_state()
     st["dongle"] = did
+    dst = new_state()   # dsp chain state for the live-audio demod
     state.log_console(f"✈️ ADS-B receiver on dongle {did}: "
                       f"{ADSB_CENTER_HZ / 1e6:.1f} MHz — decoding Mode S "
                       f"extended squitters")
@@ -999,7 +1185,7 @@ def adsb_capture_thread(did):
             tune = ADSB_CENTER_HZ + SDR_OFFSET_HZ + correction
             entry["correction"], entry["correction_src"] = \
                 correction_info(ADSB_CENTER_HZ, did)
-            gain_db = SDR_DONGLE_GAIN.get(did, SDR_GAIN)
+            gain_db = dongle_gain_db(did)
             if entry.get("usb_idx") is not None:
                 proc = _spawn_rtl_sdr(entry, tune, gain_db)
                 if proc is None:
@@ -1029,6 +1215,7 @@ def adsb_capture_thread(did):
             sig_bins = max(1, round(39375 / (SDR_RATE / FFT_SIZE)))
             rate_ts = time.time()          # stream-rate watchdog (see
             rate_bytes = 0                 # _rate_check): a wrong-rate
+            fft_phase = 0
             while True:                     # stream cannot decode
                 if entry.get("closed") or not entry.get("adsb"):
                     break
@@ -1062,12 +1249,22 @@ def adsb_capture_thread(did):
                     rate_ts = time.time()
                     rate_bytes = 0
                 c = iq_to_complex(raw)
+                c = dc_remove(c, dst)   # LO/DC spike cancellation (all modes)
+                # Live audio for the 🔊 Listen button: mode-dispatched demod
+                # of the batch center (the dashboard's demod selector applies
+                # here too) — skipped unless someone is listening
+                audio = live_audio_demod(entry, did, c, ADSB_CENTER_HZ, dst,
+                                         only_if_listeners=True)
+                if audio:
+                    state.push_live_audio(entry, audio)
                 # waterfall + signal for the dongle card (see push_wf_row);
                 # the satellite thread's FFT_EVERY cadence (~234 rows/s at
                 # 2.4 Msps) — the previous every-4th-block (~1171 rows/s)
                 # burned ~7% of a core on FFTs 40x faster than any client
                 # displays, all of it GIL-holding small-op work
-                for k in range(0, len(c) // FFT_SIZE, FFT_EVERY):
+                fft_indices, fft_phase = fft_offsets(
+                    len(c) // FFT_SIZE, FFT_EVERY, fft_phase)
+                for k in fft_indices:
                     try:
                         push_wf_row(entry, c, k, sig_bins)
                     except Exception:

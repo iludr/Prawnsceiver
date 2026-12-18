@@ -648,14 +648,16 @@ def orbcomm_capture_thread(did):
     thread's connection lifecycle (handshake, gain, reconnect with
     backoff); instead of two fixed channels it tracks every carrier it
     finds in the 137.0-138.0 MHz downlink band."""
-    from ..sdr.dsp import iq_to_complex
-    from ..sdr.radio import (_IQReader, _PipeRecv, push_wf_row,
+    from ..sdr.dsp import dc_remove, iq_to_complex
+    from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db, push_wf_row,
+                             live_audio_demod, new_state,
                              _kill_rtl_sdr, _rtl_tcp_connect, _spawn_rtl_sdr,
-                             CAPTURE_BATCH, IQ_BLOCK,
+                             CAPTURE_BATCH, IQ_BLOCK, fft_offsets,
                              RTL_TCP_SET_FREQ, TUNER_NAMES, _rtl_tcp_set)
 
     entry = state.sdrs[did]
     det = {"floor": None, "channels": {}}
+    dst = new_state()   # dsp chain state for the live-audio demod
 
     def orbcomm_reception_off():
         others = [d for d, e in state.sdrs.items()
@@ -686,7 +688,8 @@ def orbcomm_capture_thread(did):
             correction = tuning_correction(ORBCOMM_CENTER_HZ, did)
             tune = ORBCOMM_CENTER_HZ + SDR_OFFSET_HZ + correction
             entry["correction"], entry["correction_src"] = correction_info(ORBCOMM_CENTER_HZ, did)
-            gain_db = SDR_DONGLE_GAIN.get(did, SDR_GAIN)
+            gain_db = dongle_gain_db(did)
+            wf_phase = 0
             if entry.get("usb_idx") is not None:
                 proc = _spawn_rtl_sdr(entry, tune, gain_db)
                 if proc is None:
@@ -720,10 +723,20 @@ def orbcomm_capture_thread(did):
                     break
                 entry["last_data"] = time.time()
                 c = iq_to_complex(raw)
+                c = dc_remove(c, dst)   # LO/DC spike cancellation (all modes)
+                # Live audio for the 🔊 Listen button: mode-dispatched demod
+                # of the batch center (the dashboard's demod selector applies
+                # here too) — skipped unless someone is listening
+                audio = live_audio_demod(entry, did, c, ORBCOMM_CENTER_HZ, dst,
+                                         only_if_listeners=True)
+                if audio:
+                    state.push_live_audio(entry, audio)
                 # Waterfall + signal for the dongle card, plus the band
                 # energy scan riding on the same FFTs (push_wf_row hands
                 # back the rolled pre-normalization magnitude)
-                for k in range(0, len(c) // FFT_SIZE, ORBCOMM_WF_BLOCKS):
+                wf_indices, wf_phase = fft_offsets(
+                    len(c) // FFT_SIZE, ORBCOMM_WF_BLOCKS, wf_phase)
+                for k in wf_indices:
                     try:
                         rolled = push_wf_row(entry, c, k, sig_bins)
                         for freq, _snr in _detect_channels(

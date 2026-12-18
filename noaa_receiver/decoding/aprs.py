@@ -911,10 +911,10 @@ def aprs_capture_thread(did):
     aprs_iss flag is set (dashboard checkbox), 145.825 MHz — the ISS
     (Zarya) digipeater; the flag is read once at thread start, a flip
     restarts the thread (radio.set_dongle_aprs_iss)."""
-    from ..sdr.dsp import iq_to_complex
-    from ..sdr.radio import (_IQReader, _PipeRecv, push_wf_row,
+    from ..sdr.dsp import dc_remove, iq_to_complex, new_state
+    from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db, push_wf_row,
                              _kill_rtl_sdr, _rtl_tcp_connect, _spawn_rtl_sdr,
-                             CAPTURE_BATCH, IQ_BLOCK,
+                             CAPTURE_BATCH, IQ_BLOCK, fft_offsets,
                              RTL_TCP_SET_FREQ, TUNER_NAMES, _rtl_tcp_set)
 
     entry = state.sdrs[did]
@@ -967,7 +967,9 @@ def aprs_capture_thread(did):
             correction = tuning_correction(freq_hz, did)
             tune = freq_hz + SDR_OFFSET_HZ + correction
             entry["correction"], entry["correction_src"] = correction_info(freq_hz, did)
-            gain_db = SDR_DONGLE_GAIN.get(did, SDR_GAIN)
+            gain_db = dongle_gain_db(did)
+            wf_phase = 0
+            dst = new_state()   # dsp state (dc_remove etc.) for this capture run
             if entry.get("usb_idx") is not None:
                 proc = _spawn_rtl_sdr(entry, tune, gain_db)
                 if proc is None:
@@ -993,15 +995,32 @@ def aprs_capture_thread(did):
             while True:
                 if entry.get("closed") or not entry.get("aprs"):
                     break
+                # A channel-preset flip (aprs_lasar / aprs_iss) must break
+                # the loop too: with DONGLE_WORKER_PROCESSES the master's
+                # _stop_capture only pushes a cfg frame, it cannot close
+                # this process's socket — without this in-loop check the
+                # thread would keep streaming the OLD channel forever and
+                # the waterfall would never move (observed live: the flags
+                # flipped but the dongle stayed on 144.800 MHz).
+                want_lasar_chk = bool(entry.get("aprs_lasar"))
+                want_freq_chk = (LASAR_FREQ_HZ if want_lasar_chk
+                                 else ISS_APRS_FREQ_HZ if entry.get("aprs_iss")
+                                 else APRS_FREQ_HZ)
+                if want_freq_chk != freq_hz or want_lasar_chk != lasar:
+                    state.log_console(f"APRS channel preset flipped on dongle {did} — retuning")
+                    break
                 raw = reader.read_batch(CAPTURE_BATCH)
                 if raw is None:
                     state.log_console(f"IQ stream ended (APRS dongle {did}), reconnecting...", "warn")
                     break
                 entry["last_data"] = time.time()
                 c = iq_to_complex(raw)
+                c = dc_remove(c, dst)   # LO/DC spike cancellation (all modes)
                 # Waterfall + signal for the dongle card (center label
                 # reads 144.800 MHz - see push_wf_row)
-                for k in range(0, len(c) // FFT_SIZE, APRS_WF_BLOCKS):
+                wf_indices, wf_phase = fft_offsets(
+                    len(c) // FFT_SIZE, APRS_WF_BLOCKS, wf_phase)
+                for k in wf_indices:
                     try:
                         push_wf_row(entry, c, k, _SIG_BINS)
                     except Exception:

@@ -564,13 +564,15 @@ def pocsag_capture_thread(did):
     thread's connection lifecycle (handshake, gain, reconnect with
     backoff, role handover); instead of satellite carriers it tracks
     every paging channel in the 2.4 MHz capture."""
-    from ..sdr.dsp import iq_to_complex
-    from ..sdr.radio import (_IQReader, _PipeRecv, push_wf_row,
+    from ..sdr.dsp import dc_remove, iq_to_complex
+    from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db, push_wf_row,
+                             live_audio_demod, new_state,
                              _kill_rtl_sdr, _rtl_tcp_connect, _spawn_rtl_sdr,
-                             CAPTURE_BATCH, IQ_BLOCK,
+                             CAPTURE_BATCH, IQ_BLOCK, fft_offsets,
                              RTL_TCP_SET_FREQ, TUNER_NAMES, _rtl_tcp_set)
 
     entry = state.sdrs[did]
+    dst = new_state()   # dsp chain state for the live-audio demod
 
     def reception_off():
         others = [d for d, e in state.sdrs.items()
@@ -603,7 +605,8 @@ def pocsag_capture_thread(did):
             tune = PAGING_CENTER_HZ + SDR_OFFSET_HZ + correction
             entry["correction"], entry["correction_src"] = \
                 correction_info(PAGING_CENTER_HZ, did)
-            gain_db = SDR_DONGLE_GAIN.get(did, SDR_GAIN)
+            gain_db = dongle_gain_db(did)
+            wf_phase = 0
             if entry.get("usb_idx") is not None:
                 proc = _spawn_rtl_sdr(entry, tune, gain_db)
                 if proc is None:
@@ -642,9 +645,19 @@ def pocsag_capture_thread(did):
                     break
                 entry["last_data"] = time.time()
                 c = iq_to_complex(raw)
+                c = dc_remove(c, dst)   # LO/DC spike cancellation (all modes)
+                # Live audio for the 🔊 Listen button: mode-dispatched demod
+                # of the batch center (the dashboard's demod selector applies
+                # here too) — skipped unless someone is listening
+                audio = live_audio_demod(entry, did, c, PAGING_CENTER_HZ, dst,
+                                         only_if_listeners=True)
+                if audio:
+                    state.push_live_audio(entry, audio)
                 # waterfall + signal for the dongle card
                 # (see push_wf_row)
-                for k in range(0, len(c) // FFT_SIZE, _WF_EVERY):
+                wf_indices, wf_phase = fft_offsets(
+                    len(c) // FFT_SIZE, _WF_EVERY, wf_phase)
+                for k in wf_indices:
                     try:
                         push_wf_row(entry, c, k, sig_bins)
                     except Exception:

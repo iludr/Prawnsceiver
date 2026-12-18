@@ -46,15 +46,59 @@ SDR_RATE = 2400000
 # inherent center DC spike off the satellite signal (it would otherwise sit
 # exactly on the satellite signal).
 SDR_OFFSET_HZ = 60000
+# Software DC cancellation (gr-correctiq-style) on the raw baseband before
+# the offset rotation: removes the tuner's LO leakage spike at 0 Hz from the
+# waterfall and demodulator entirely (the offset above only displaces it)
+DC_REMOVE = True
 AUDIO_RATE = 48000
 IQ_BLOCK = FFT_SIZE * 2
 DECIMATION = SDR_RATE // AUDIO_RATE
+
+# Per-dongle worker processes: when True, each registered dongle's capture
+# pipeline (rtl_tcp read, waterfall FFT, demod, decode, recording) runs in
+# its own subprocess (noaa_receiver.sdr.worker) and reports back to this
+# process over a local socket; the master keeps the web API, scheduler and
+# DB and mirrors worker state into state.sdrs. When False, the classic
+# in-process per-dongle threads are used.
+DONGLE_WORKER_PROCESSES = True
 
 # Regensburg coordinates
 LAT, LON = 49.013, 12.099
 UTC_OFFSET = 2  # Germany UTC+2
 
+from datetime import timedelta as _timedelta
+
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL_TZ = ZoneInfo("Europe/Berlin")
+except Exception:
+    from datetime import timezone as _timezone
+    LOCAL_TZ = _timezone(_timedelta(hours=UTC_OFFSET))
+
+
+def utc_to_local(dt):
+    """Convert a UTC datetime to Germany local time, DST-aware via the
+    Europe/Berlin zone database; falls back to the fixed UTC_OFFSET when
+    the tz database is unavailable."""
+    try:
+        return dt.astimezone(LOCAL_TZ)
+    except Exception:
+        return dt + _timedelta(hours=UTC_OFFSET)
+
+
+def utc_to_local(dt):
+    """Convert a UTC datetime to Germany local time, DST-aware via the
+    Europe/Berlin zone database; falls back to the fixed UTC_OFFSET when
+    the tz database is unavailable."""
+    try:
+        return dt.astimezone(LOCAL_TZ)
+    except Exception:
+        return dt + _timedelta(hours=UTC_OFFSET)
+
 # Tracked satellites: catalog number -> (name, frequency_hz)
+# NOAA 15/18/19 (POES) are NOT tracked: the constellation was
+# decommissioned Jun-Aug 2025 (NOAA-15 last, 2025-08-19) - APT and DSB
+# transmitters are off for good, so passes would be dead spectrum.
 # NOAA 15/18/19 (POES) are NOT tracked: the constellation was
 # decommissioned Jun-Aug 2025 (NOAA-15 last, 2025-08-19) - APT and DSB
 # transmitters are off for good, so passes would be dead spectrum.
@@ -66,24 +110,41 @@ UTC_OFFSET = 2  # Germany UTC+2
 # -60 kHz). A tune anywhere in 137.86-137.96 MHz captures the LRPT band:
 # the recording spans +/-480 kHz and the decode measures the actual signal
 # position. Decoded from the raw IQ with SatDump (meteor_m2-x_lrpt) -
-# the FM-demod audio cannot. NOTE: a local land-mobile carrier at
-# ~137.905 MHz (20-40x noise floor) sits inside the LRPT band and must be
-# notched out in decode._measure_signal_offset to avoid skewing the
-# centroid measurement (see decode.py).
+# the FM-demod audio cannot.
+METEOR_LRPT_HZ = 137_900_000   # actual downlink ~137.896-137.900 MHz
+ISS_SSTV_HZ = 437_550_000      # ARISS SSTV (Robot 36) downlink
 TRACKED_SATS = {
-    25544: ("ISS (Zarya)", 437550000),
-    57166: ("Meteor-M 2-3", 137900000),  # actual downlink ~137.896-137.900 MHz
-    59051: ("Meteor-M 2-4", 137900000),  # actual downlink ~137.896-137.900 MHz
+    25544: ("ISS (Zarya)", ISS_SSTV_HZ),
+    57166: ("Meteor-M 2-3", METEOR_LRPT_HZ),
+    59051: ("Meteor-M 2-4", METEOR_LRPT_HZ),
 }
 
 
 # Passes on these frequencies also record the RAW IQ stream (u8 complex,
 # 2.4 MHz -> ~4.8 MB/s per dongle) next to the demod audio WAV:
-# Meteor LRPT is a digital mode the FM-demod audio cannot carry — decoding
-# (SatDump) needs the baseband. SSTV passes stay audio-only.
+# - Meteor LRPT is a digital mode the FM-demod audio cannot carry —
+#   decoding (SatDump) needs the baseband. The IQ is deleted after a
+#   successful decode (see decoding/decode.py).
+# - ISS SSTV decodes from the audio WAV, but its raw IQ is recorded AND
+#   KEPT — never deleted after a decode (decoding/decode._keep_raw_iq):
+#   the baseband is the fallback when the SSTV decode has issues, and it
+#   feeds the pass waterfall diagram (operator request 2026-10-23).
+#   Costs ~3 GB per full pass at 2.4 Msps.
 IQ_RECORD_FREQS = {
-    137900000,    # Meteor-M 2-3 / 2-4 LRPT
+    METEOR_LRPT_HZ,    # Meteor-M 2-3 / 2-4 LRPT
+    ISS_SSTV_HZ,       # ISS (Zarya) ARISS SSTV — kept for decode retries
 }
+
+# Site-specific interferer: a persistent land-mobile carrier at ~137.905 MHz
+# (Region-1, 20-40x the noise floor) sits ~5-9 kHz above the LRPT downlink,
+# INSIDE the ~72 kHz LRPT band. decode._measure_signal_offset notches it out
+# of the baseband spectrum so it cannot skew the signal-position centroid.
+# The baseband position is DERIVED from the tune (the dongle sits
+# SDR_OFFSET_HZ above the target, so an absolute frequency f lands at
+# f - (target + SDR_OFFSET_HZ)) - a retune cannot silently misplace the
+# notch. With the 137.9000 tune the carrier sits at -55 kHz, inside the band.
+LOCAL_CARRIER_NOTCH_HZ = 137_905_000     # absolute carrier frequency
+LOCAL_CARRIER_BASEBAND_HZ = LOCAL_CARRIER_NOTCH_HZ - (METEOR_LRPT_HZ + SDR_OFFSET_HZ)
 
 # Manual raw-IQ recording (dashboard Record button, see radio.py):
 # the UNTOUCHED uint8 IQ stream of the current tune is captured for
@@ -98,10 +159,25 @@ MANUAL_REC_MAX_SECS = 120
 # list without recording it.
 RECORD_ISS = True
 
+# ISM sensor decoding (see decoding/ism.py): a dongle in the ISM role
+# parks here and decodes the 433.92 MHz OOK telemetry of the cheap
+# thermo-hygrometers in the band (Nexus/Rubicson family — the 2026-10-23
+# analysis, see tools/iq433/README.md).
+ISM_CENTER_HZ = 433_920_000
+
+# DAB+ broadcast radio (see decoding/dab.py): a dongle in the DAB+ role
+# parks here and decodes the DAB/DAB+ ensemble of the local transmitter
+# with welle-cli (welle.io's command line receiver), streaming the audio
+# and the MOT slideshow to the dashboard.
+DAB_WEB_PORT = 9090
+DAB_CHANNEL_DEFAULT = '5C'
+# Rolling decoded-packet log (ism_messages table), trimmed by ts
+ISM_LOG_KEEP_HOURS = 72
+
 # Pass scheduling
 PASS_MIN_ALT = 10.0  # Only care about passes above 10°
 PASS_PREDICT_HOURS = 24  # Predict 24h ahead
-PASS_MARGIN_SECS = 60  # Start recording 60s before rise, stop 60s after set
+PASS_MARGIN_SECS = 90  # Start recording 90s before rise, stop 90s after set
 TLE_REFRESH_HOURS = 3  # Refresh TLE data every 3h
 TLE_CACHE_FILE = os.path.join(LOGDIR, "tle_cache.json")  # last good TLEs, used when Celestrak is unreachable
 # Celestrak rejects requests with generic bot user-agents (HTTP 403)
@@ -117,7 +193,7 @@ DOPPLER_APPLY_RANGE_HZ = 500_000
 MANUAL_TUNE_LOCKOUT_MINS = 5  # /tune rejected this close to a predicted pass
 DOPPLER_UPDATE_SECS = 10  # scheduler tick cadence; steps stay < ~1 kHz on ISS
 
-# AIS (ship traffic on the Danube; see noaa_receiver/decoding/ais.py): both AIS
+# AIS (ship traffic on the Danube; see noaa_receiver/ais.py): both AIS
 # channels (A: 161.975 MHz, B: 162.025 MHz) sit at +/-25 kHz around this
 # center, inside one 2.4 MHz capture - a dongle dedicated to AIS (pinned
 # by calibration.AIS_DONGLE) demodulates both from the same IQ stream
@@ -131,7 +207,7 @@ AIS_SHIP_TTL_SECS = 3600
 # always keeps the last AIS_LOG_KEEP_HOURS of decoded frames (trimmed
 # in ais.py, atomically)
 AIS_LOG_FILE = os.path.join(LOGDIR, "ais_log.jsonl")
-AIS_LOG_KEEP_HOURS = 24
+AIS_LOG_KEEP_HOURS = 72
 
 # APRS (amateur packet radio; see noaa_receiver/decoding/aprs.py): the
 # single European simplex channel - Bell 202 AFSK (1200/2200 Hz) at
@@ -149,7 +225,7 @@ ISS_APRS_FREQ_HZ = 145825000
 # chain (see decoding/aprs.py).
 LASAR_FREQ_HZ = 436925000
 # Rolling decoded-frame log (aprs_messages table), trimmed by ts
-APRS_LOG_KEEP_HOURS = 24
+APRS_LOG_KEEP_HOURS = 72
 
 # POCSAG paging (see noaa_receiver/decoding/pocsag.py): a dongle
 # in the POCSAG role tunes here - one 2.4 MHz capture covers the
@@ -158,7 +234,7 @@ APRS_LOG_KEEP_HOURS = 24
 # channel found is decoded in parallel.
 PAGING_CENTER_HZ = 466_000_000
 # Rolling decoded-page log (pocsag_messages table), trimmed by ts
-POCSAG_LOG_KEEP_HOURS = 24
+POCSAG_LOG_KEEP_HOURS = 72
 # Persistent registry of EVERY APRS station ever received
 # (aprs_stations table, like the AIS ships registry), each with
 # its latest data plus the last APRS_RECENT_MSGS decoded frames.
@@ -185,7 +261,7 @@ ORBCOMM_SYMRATE = 4800
 # has ended, or the cluster was noise)
 ORBCOMM_CHANNEL_TIMEOUT_SECS = 10
 # Rolling decoded-packet log (orbcomm_messages table), trimmed by ts
-ORBCOMM_LOG_KEEP_HOURS = 24
+ORBCOMM_LOG_KEEP_HOURS = 72
 
 # ADS-B (aircraft squitters; see noaa_receiver/decoding/adsb.py): a
 # dongle in the ADS-B role tunes to 1090 MHz and decodes Mode S
@@ -194,12 +270,12 @@ ORBCOMM_LOG_KEEP_HOURS = 24
 # AIS/POCSAG, switched from the dashboard.
 ADSB_CENTER_HZ = 1_090_000_000
 # Rolling decoded-message log (adsb_messages table), trimmed by ts
-ADSB_LOG_KEEP_HOURS = 24
+ADSB_LOG_KEEP_HOURS = 72
 # Persistent registry of every aircraft ever received (adsb_aircrafts
 # table, like the AIS ships registry), each with its latest data plus
 # the last ADSB_RECENT_MSGS decoded frames. Rewritten at most every
 # ADSB_AIRCRAFTS_SAVE_SECS.
-ADSB_RECENT_MSGS = 10
+ADSB_RECENT_MSGS = 20
 ADSB_AIRCRAFTS_SAVE_SECS = 60
 # Aircraft stay on the live table this long after their last squitter
 # (planes move fast; 10 min covers a whole overhead pass)
@@ -207,8 +283,23 @@ ADSB_AIRCRAFT_TTL_SECS = 600
 # The registry page lists aircraft heard within this window. The
 # adsb_aircrafts table (and the in-memory mirror restored from it at
 # startup) keeps every aircraft ever — older ones just leave the page.
-ADSB_REGISTRY_WINDOW_SECS = 24 * 3600
+# 7 days (operator request 2026-10-25: more history to browse; the data
+# is kept forever regardless, this is only the page window).
+ADSB_REGISTRY_WINDOW_SECS = 7 * 24 * 3600
 # Coverage hull plausibility gate: a ground station hears ADS-B to the
 # radio horizon (~400 km for a plane at 40 kft), so a decoded position
 # farther than this from the station is a bad CPR decode, not coverage
 ADSB_COVERAGE_MAX_KM = 600
+
+# Battery status (noaa_receiver/power.py): the dashboard's power
+# indicator merges the receiver host's own batteries
+# (/sys/class/power_supply — the notebook case) with the PiSugar HAT
+# battery of the TCP dongle hosts — the Raspberry Pi running
+# prawntenna. Its pisugar-server exposes a standalone WebSocket API on
+# 8422 and a raw TCP command API on 8423 (docs.pisugar.com); both speak
+# the same line commands ("get battery" -> "battery: 85"). Every TCP
+# dongle host is probed in the background (power_refresh_thread).
+PISUGAR_WS_PORT = 8422
+PISUGAR_TCP_PORT = 8423
+PISUGAR_PROBE_TIMEOUT = 2.0   # per transport; a dead host fails fast
+POWER_REFRESH_SECS = 15       # background probe cadence (matches the WS push)

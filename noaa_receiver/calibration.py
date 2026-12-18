@@ -134,7 +134,7 @@ SDR_DONGLE_CORRECTIONS = {
     # dashboard stops showing 'unmeasured dongle'.
     "192.168.3.65:1234": {
         "freqs": {
-            137912500: 0,   # Meteor-M 2-3 / 2-4 LRPT
+            137900000: 0,   # Meteor-M 2-3 / 2-4 LRPT (actual downlink ~137.896-137.900 MHz)
             162000000: 0,   # AIS center (161.975 / 162.025 channels)
             437550000: 0,   # ISS (Zarya)
         },

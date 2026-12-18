@@ -9,6 +9,7 @@ from ..config import (LAT, LON, LOGDIR, PASS_MIN_ALT, PORT, RECORD_DIR,
                      RECORD_LOCAL_DIR)
 
 from ..archive import archive_thread
+from ..power import power_refresh_thread
 from .handler import NOAAHandler
 from ..tracking.plan import prime_transmitters
 from ..sdr.radio import sdr_thread
@@ -54,7 +55,7 @@ def main():
     _ais.load_ships()
     # Every ADS-B aircraft ever received, restored from the
     # adsb_aircrafts table (queried via /adsb_aircrafts.json and the
-    # WS 'adsb_aircrafts' topic; the page shows the last 24 h)
+    # WS 'adsb_aircrafts' topic; the page shows the last 7 days)
     from ..decoding import adsb as _adsb
     _adsb.load_aircrafts()
     # Startup summary of the persistent Orbcomm packet log (count only —
@@ -73,6 +74,10 @@ def main():
     from ..decoding import pocsag as _pocsag
     _pocsag.load_pages()
 
+    # ISM sensors: rebuild the registry from the message log tail
+    from ..decoding import ism as _ism
+    _ism.restore_sensors()
+
     # Start scheduler thread (TLE refresh + pass prediction + frequency switching)
     threading.Thread(target=scheduler_thread, daemon=True).start()
 
@@ -83,6 +88,17 @@ def main():
     # archive share once recordings are decoded and the share is up
     # (no-op on single-directory setups — see archive.py)
     threading.Thread(target=archive_thread, daemon=True).start()
+
+    # Background disk-I/O thread: all database writes from the decode
+    # paths and other operational writes are serialized here, off the
+    # WebSocket loop / capture / scheduler threads (see io.py)
+    from .. import io as _io
+    _io.start_io_thread()
+
+    # Battery status: probe the TCP dongle hosts' PiSugar power managers
+    # (WebSocket API on 8422, raw TCP on 8423) in the background — feeds
+    # /power.json and the WS 'power' topic (see power.py)
+    threading.Thread(target=power_refresh_thread, daemon=True).start()
 
     # Background: fetch SatNOGS transmitter metadata for the pass-list
     # receive plans (never on the request path — see plan.py)

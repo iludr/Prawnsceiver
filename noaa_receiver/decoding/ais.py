@@ -768,10 +768,11 @@ def ais_capture_thread(did):
     satellites. Waterfall/signal update the same state.sdrs entry, so
     the dongle card shows the AIS spectrum like any other.
     """
-    from ..sdr.dsp import iq_to_complex, frequency_shift
-    from ..sdr.radio import (_IQReader, _PipeRecv, _kill_rtl_sdr,
+    from ..sdr.dsp import dc_remove, iq_to_complex, frequency_shift
+    from ..sdr.radio import (_IQReader, _PipeRecv, dongle_gain_db, _kill_rtl_sdr,
                         _rtl_tcp_connect, _spawn_rtl_sdr, push_wf_row,
-                        CAPTURE_BATCH,
+                        live_audio_demod, new_state,
+                        CAPTURE_BATCH, fft_offsets,
                         RTL_TCP_SET_FREQ, TUNER_NAMES, _rtl_tcp_set)
     from ..config import FFT_SIZE, IQ_BLOCK
 
@@ -779,6 +780,7 @@ def ais_capture_thread(did):
     channel_names = ["A", "B"]
     shifts = _ais_shifts()
     st = [new_channel_state() for _ in shifts]
+    dst = new_state()   # dsp chain state for the live-audio demod
     # Dual-AIS support: two dongles may listen at the same time (A/B
     # comparison); every decoded frame is stamped with the receiving
     # dongle in the persistent log, so attribution is unambiguous
@@ -825,7 +827,8 @@ def ais_capture_thread(did):
             # 2026-10-11, matching the measured values' sign: the old
             # +80 entry mistuned the AIS band by +26 kHz)
             entry["correction"], entry["correction_src"] = correction_info(AIS_CENTER_HZ, did)
-            gain_db = SDR_DONGLE_GAIN.get(did, SDR_GAIN)
+            gain_db = dongle_gain_db(did)
+            wf_phase = 0
             if entry.get("usb_idx") is not None:
                 # Local USB dongle: rtl_sdr on stdout, no control
                 # protocol (the AIS band is fixed, so no retune exists
@@ -866,10 +869,20 @@ def ais_capture_thread(did):
                     break
                 entry["last_data"] = time.time()
                 c = iq_to_complex(raw)
+                c = dc_remove(c, dst)   # LO/DC spike cancellation (all modes)
+                # Live audio for the 🔊 Listen button: mode-dispatched demod
+                # of the batch center (the dashboard's demod selector applies
+                # here too) — skipped unless someone is listening
+                audio = live_audio_demod(entry, did, c, AIS_CENTER_HZ, dst,
+                                         only_if_listeners=True)
+                if audio:
+                    state.push_live_audio(entry, audio)
                 # Waterfall + signal for the dongle card (rows rolled by
                 # +SDR_OFFSET_HZ so the card's center label reads the AIS
                 # channel - see push_wf_row)
-                for k in range(0, len(c) // FFT_SIZE, AIS_WF_BLOCKS):
+                wf_indices, wf_phase = fft_offsets(
+                    len(c) // FFT_SIZE, AIS_WF_BLOCKS, wf_phase)
+                for k in wf_indices:
                     try:
                         push_wf_row(entry, c, k, _SIG_BINS)
                     except Exception:

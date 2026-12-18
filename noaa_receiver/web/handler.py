@@ -1,33 +1,42 @@
 """HTTP API and dashboard handler."""
 import http.server
+import numpy as np
 import json
 import os
 import struct
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlparse
 
 from .. import db
+from .. import power
 from .. import state
 from .. import tuner
+from ..decoding.dab import DAB_CHANNELS
 from ..config import (AUDIO_RATE, LOGDIR, LAT, LON, MANUAL_TUNE_LOCKOUT_MINS,
-                   RECORD_DIR, RECORD_LOCAL_DIR, SDR_RATE, UTC_OFFSET, WEBDIR)
+                   METEOR_LRPT_HZ, RECORD_DIR, RECORD_LOCAL_DIR, SDR_RATE,
+                   UTC_OFFSET, WEBDIR, utc_to_local)
 
-from ..decoding import adsb, ais, aprs, orbcomm, pocsag
+from ..decoding import adsb, adsb_readsb, ais, aprs, dab, ism, orbcomm, pocsag
 from ..sdr import scan
 from ..decoding.decode import decode_recording, forget_decode_marker
 from .history import (_load_history, get_recordings, quality_map,
                         recording_path, set_recording_quality)
 from .pages import (ADSB_HTML, AIS_HTML, APRS_HTML, CONSOLE_HTML,
-                    HISTORY_HTML, ORBCOMM_HTML, POCSAG_HTML, TUNER_HTML)
+                    DAB_HTML, HISTORY_HTML, ISM_HTML, ORBCOMM_HTML,
+                    POCSAG_HTML, TUNER_HTML)
 from .thumbs import THUMB_SUFFIX, ensure_thumb
 from ..tracking.passes import HAS_SKYFIELD, load, passes_to_json, wgs84
 from ..tracking.satnogs import satellite_info
 from ..sdr.radio import (add_dongle, remove_dongle, set_dongle_adsb,
                         set_dongle_ais, set_dongle_aprs,
                         set_dongle_aprs_iss, set_dongle_aprs_lasar,
-                        set_dongle_orbcomm,
-                        set_dongle_pocsag, set_dongle_paused,
+                        set_dongle_auto_sat, set_dongle_orbcomm,
+                        set_dongle_ism, set_dongle_pocsag, set_dongle_paused,
+                        set_dongle_dab, set_dongle_gain_auto,
+                        set_dongle_sat_mode, set_manual_recording,
+                        set_dongle_direct_sample, set_dongle_bias_tee,
                         usb_dongles)
 
 def _dongle_list():
@@ -57,9 +66,30 @@ def _dongle_list():
                 "aprs_lasar": bool(e.get("aprs_lasar")),
                 "pocsag": bool(e.get("pocsag")),
                 "adsb": bool(e.get("adsb")),
+                "ism": bool(e.get("ism")),
+                "dab": bool(e.get("dab")),
+                "dab_channel": e.get("dab_channel") or "5C",
+                # the DAB block's RF frequency (dongle-card frequency line;
+                # None outside the DAB role)
+                "dab_freq_mhz": (round(DAB_CHANNELS[e.get("dab_channel") or "5C"] / 1e6, 4)
+                                 if e.get("dab") else None),
+                "auto_sat": bool(e.get("auto_sat")),
+                "sat_mode": e.get("sat_mode") or "meteor",
+                "gain_auto": bool(e.get("gain_auto")),
+                "direct_sample": bool(e.get("direct_sample")),
+                "bias_tee": bool(e.get("bias_tee")),
+                "bias_tee_supported": ('Blog V4' in (e.get("usb_name") or '')
+                                       and e.get("usb_idx") is None),
                 "paused": bool(e.get("paused")),
                 "signal": round(e["signal"], 2),
-                "connected": bool(e.get("connected")),
+                # A readsb-backed dongle in the ADS-B role has no capture
+                # thread of its own (readsb owns the IQ) — count it as
+                # connected while the master's Beast consumer is alive,
+                # otherwise the card shows a red dot despite live data.
+                "connected": bool(e.get("connected")) or (
+                    bool(e.get("adsb")) and not e.get("paused")
+                    and adsb_readsb.is_readsb_dongle(did)
+                    and adsb_readsb.consumer_alive(did)),
                 "recording": e["is_recording"],
                 "manual_recording": did in state.manual_recording,
                 "manual_rec_since": e.get("manual_rec_start"),
@@ -110,14 +140,34 @@ def get_status():
     }
     with state.signal_lock:
         status["signal_strength"] = round(state.signal_strength, 2)
-    
+
+    # The two tracking modes (meteor / iss): each mode's running pass for
+    # the dashboard's per-mode display, and each mode's park frequency so
+    # the dongle cards can show their dongle's effective tune even while
+    # no pass of that mode is up.
+    mode_passes = {}
+    mode_freqs = {}
+    with state.status_lock:
+        for m in state.SAT_MODES:
+            mode_freqs[m] = round(state.mode_freq[m] / 1e6, 4)
+            mp = state.mode_pass[m]
+            mode_passes[m] = {
+                "sat_name": mp["sat_name"],
+                "catnr": mp["catnr"],
+                "frequency_mhz": round(state.mode_freq[m] / 1e6, 4),
+                "max_alt": mp["max_alt"],
+                "set_local": utc_to_local(mp["set_utc"]).strftime("%H:%M"),
+            } if mp is not None else None
+    status["mode_passes"] = mode_passes
+    status["mode_freqs"] = mode_freqs
+
     if cur_pass:
         status["current_pass"] = {
             "sat_name": cur_pass["sat_name"],
             "catnr": cur_pass["catnr"],
             "frequency_mhz": round(cur_pass["frequency"] / 1e6, 4),
             "max_alt": cur_pass["max_alt"],
-            "set_local": (cur_pass["set_utc"] + timedelta(hours=UTC_OFFSET)).strftime("%H:%M"),
+            "set_local": utc_to_local(cur_pass["set_utc"]).strftime("%H:%M"),
         }
     else:
         status["current_pass"] = None
@@ -129,7 +179,7 @@ def get_status():
             status["next_pass"] = {
                 "sat_name": p["sat_name"],
                 "frequency_mhz": round(p["frequency"] / 1e6, 4),
-                "rise_local": (p["rise_utc"] + timedelta(hours=UTC_OFFSET)).strftime("%a %d.%m %H:%M"),
+                "rise_local": utc_to_local(p["rise_utc"]).strftime("%a %d.%m %H:%M"),
                 "max_alt": p["max_alt"],
                 "duration_min": p["duration_min"],
                 "countdown_min": round((p["rise_utc"] - now).total_seconds() / 60),
@@ -181,39 +231,13 @@ def _track_data():
 
 
 def _power_data():
-    """Host power state (notebooks) for /power.json and the WS 'power'
-    topic: every battery with capacity and status, plus whether an
-    external supply (AC adapter, USB-C dock, ...) is online. A machine
-    without batteries (desktop/container) returns an empty list and the
-    dashboard hides the display."""
-    supplies = []
-    ac = False
-    pbase = '/sys/class/power_supply'
-    if os.path.isdir(pbase):
-        for pname in sorted(os.listdir(pbase)):
-            pdir = os.path.join(pbase, pname)
-            def rd(f, _d=pdir):
-                try:
-                    with open(os.path.join(_d, f)) as fh:
-                        return fh.read().strip()
-                except OSError:
-                    return ''
-            ptype = rd('type')
-            if ptype in ('Mains', 'USB'):
-                online = rd('online') == '1'
-                ac = ac or online
-                supplies.append({'name': pname, 'type': ptype,
-                                 'online': online})
-            elif ptype == 'Battery':
-                status = rd('status')
-                ac = ac or status == 'Charging'
-                try:
-                    cap = int(rd('capacity'))
-                except ValueError:
-                    cap = None
-                supplies.append({'name': pname, 'type': 'Battery',
-                                 'capacity': cap, 'status': status})
-    return {'ac': ac, 'supplies': supplies}
+    """Power state for /power.json and the WS 'power' topic: the
+    receiver host's own batteries (/sys/class/power_supply — the
+    notebook case) plus the cached PiSugar batteries of the TCP dongle
+    hosts (probed in the background by power.power_refresh_thread —
+    see noaa_receiver/power.py). Machines without any battery return
+    empty lists and the dashboard hides the display."""
+    return power.power_data()
 
 
 def _console_lines():
@@ -253,9 +277,12 @@ _WS_TOPICS = {
     'aprsmsgs':     (10.0, lambda p: aprs.messages_view(_aislog_count(p))),
     'pocsag':       (5.0,  lambda p: pocsag.pocsag_status()),
     'pocsaglog':    (10.0, lambda p: pocsag.pocsag_log(_aislog_count(p))),
+    'ism':          (5.0,  lambda p: ism.ism_status()),
+    'dab':          (5.0,  lambda p: dab.dab_status()),
+    'ismlog':       (10.0, lambda p: ism.ism_log(_aislog_count(p))),
     'adsb':         (5.0,  lambda p: adsb.adsb_status()),
     'adsblog':      (10.0, lambda p: adsb.adsb_log(_aislog_count(p))),
-    'adsb_aircrafts': (30.0, lambda p: adsb.aircrafts_registry()),
+    'adsb_aircrafts': (30.0, lambda p: adsb.aircrafts_registry(include_recent=False)),
     'pass_history': (8.0,  lambda p: _load_history()),
 }
 
@@ -328,6 +355,7 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
         last_seq = {}
         subs = {}            # topic -> subscription parameter (or None)
         last_topic = {}      # topic -> last push time (0 = push now)
+        topic_sig = {}       # topic -> last pushed content signature
         buf = bytearray()
         tick = 0.0
         why = 'loop exit'          # disconnect diagnosis, logged in finally
@@ -402,9 +430,25 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                 # are independent of the row rate
                 for topic in list(subs):
                     interval, build = _WS_TOPICS[topic]
-                    if now - last_topic.get(topic, 0.0) < interval:
-                        continue
-                    last_topic[topic] = now
+                    if topic == 'adsb_aircrafts':
+                        # push immediately when the aircraft set changes
+                        # (new plane heard / one left the window), at most
+                        # every 2 s; otherwise the 30 s refresh cadence
+                        sig = adsb.registry_signature()
+                        if sig != topic_sig.get(topic):
+                            if now - last_topic.get(topic, 0.0) >= 2.0:
+                                topic_sig[topic] = sig
+                                last_topic[topic] = now
+                            else:
+                                continue
+                        elif now - last_topic.get(topic, 0.0) < interval:
+                            continue
+                        else:
+                            last_topic[topic] = now
+                    else:
+                        if now - last_topic.get(topic, 0.0) < interval:
+                            continue
+                        last_topic[topic] = now
                     try:
                         payload = build(subs[topic])
                     except Exception:
@@ -484,26 +528,27 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             # add-dongle picker and its refresh button
             self._send_json({'dongles': usb_dongles()}, code=200)
         elif self.path == '/power.json':
-            # Host power state (notebooks) - see _power_data()
+            # Host power state (own batteries + the dongle hosts'
+            # PiSugar batteries) - see _power_data()
             self._send_json(_power_data(), code=200)
         elif self.path.split('?')[0] == '/waterfall.ws':
             # WebSocket push of dBFS spectrum rows (see _waterfall_websocket)
             self._waterfall_websocket()
         elif self.path.startswith('/waterfall.json'):
-            # Optional ?d=<dongle serial> (default: primary) and last=1 for
-            # the newest row only (the dashboard scrolls client-side)
+            # wf_db rows are linear uint16 magnitude rows (|X|*512) off
+            # the live capture threads; ship them as plain int lists —
+            # the client converts to dBFS (log10 stays in the browser)
             query = self._query()
             dev = (query.get('d') or [''])[0] or (state.primary_dongle or '')
             entry = state.sdrs.get(dev)
-            if entry is None:
-                data = []
-            elif (query.get('last') or [''])[0] == '1':
+            rows = []
+            if entry is not None:
                 with entry['lock']:
-                    # deque supports indexing but not slicing
-                    data = [entry['waterfall'][-1]] if entry['waterfall'] else []
-            else:
-                with entry['lock']:
-                    data = list(entry['waterfall'])
+                    if (query.get('last') or [''])[0] == '1':
+                        rows = [entry['wf_db'][-1]] if entry['wf_db'] else []
+                    else:
+                        rows = list(entry['wf_db'])
+            data = [np.frombuffer(r, '<u2').tolist() for r in rows]
             self._send_json(data, code=200)
         elif self.path == '/dongles.json':
             self._send_json(_dongle_list(), code=200)
@@ -546,6 +591,60 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == '/pocsag.json':
             # POCSAG: tracked paging channels + recent pages
             self._send_json(pocsag.pocsag_status(), code=200)
+        elif self.path == '/ism.json':
+            # ISM: decoded 433 MHz sensor registry + recent packets
+            self._send_json(ism.ism_status(), code=200)
+        elif self.path == '/dab.json':
+            # DAB+: ensemble + services + DLS + MOT flags of the dongle
+            # in the DAB+ role (welle-cli status, see decoding/dab.py)
+            self._send_json(dab.dab_status(), code=200)
+        elif self.path.startswith('/dab_slide'):
+            # MOT slideshow image of one DAB+ service (?sid=<hex sid>),
+            # proxied from welle-cli's own web server
+            query = self._query()
+            sid = (query.get('sid') or [''])[0]
+            img = dab.dab_slide(sid)
+            if img is None:
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b'no slide')
+                return
+            data, ctype = img
+            self.send_response(200)
+            self.send_header('Content-type', ctype)
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+            self.wfile.write(data)
+        elif self.path.startswith('/dab_audio/'):
+            # Live MP3 audio of one DAB+ service (welle-cli's /mp3/<sid>
+            # re-encode), proxied for same-origin playback
+            from urllib.parse import unquote
+            sid = unquote(self.path[len('/dab_audio/'):]).split('?', 1)[0]
+            try:
+                upstream = urllib.request.urlopen(
+                    f'http://127.0.0.1:{dab.DAB_WEB_PORT}/mp3/{sid}',
+                    timeout=5)
+            except Exception:
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b'no dab audio')
+                return
+            self.send_response(200)
+            self.send_header('Content-type',
+                             upstream.headers.get('Content-type',
+                                                  'audio/mpeg'))
+            self.send_header('Cache-Control', 'no-cache')
+            self.end_headers()
+            try:
+                while True:
+                    chunk = upstream.read(8192)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            except (BrokenPipeError, OSError):
+                pass
+            finally:
+                upstream.close()
         elif self.path == '/adsb.json':
             # ADS-B: live aircraft table + receiver stats + raw frames
             self._send_json(adsb.adsb_status(), code=200)
@@ -553,10 +652,16 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             query = self._query()
             dev = (query.get('d') or [''])[0]
             self._send_json(tuner.tuner_snapshot(dev), code=200)
+        elif self.path.split('?')[0] == '/adsb_msgs.json':
+            # one aircraft's recent message history (the registry page
+            # lazy-loads it when a history row is expanded)
+            icao = (self._query().get('icao') or [''])[0].strip().upper()[:6]
+            self._send_json({'icao': icao,
+                             'recent': adsb.aircraft_messages(icao)}, code=200)
         elif self.path == '/adsb_aircrafts.json':
             # ADS-B: aircraft heard in the last 24 h (persistent
             # registry restored from the adsb_aircrafts table)
-            self._send_json(adsb.aircrafts_registry(), code=200)
+            self._send_json(adsb.aircrafts_registry(include_recent=False), code=200)  # histories lazy-load via /adsb_msgs.json
         elif self.path.startswith('/aprslog.json'):
             # Tail of the persistent decoded-frame log (?count=N, max 2000)
             query = self._query()
@@ -573,6 +678,23 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 count = 200
             self._send_json(pocsag.pocsag_log(count), code=200)
+        elif self.path.startswith('/ismlog.json'):
+            # Newest-first tail of the persistent ISM sensor packet log
+            query = self._query()
+            try:
+                count = int((query.get('count') or ['200'])[0])
+            except ValueError:
+                count = 200
+            self._send_json(ism.ism_log(count), code=200)
+        elif self.path.startswith('/ism_history.json'):
+            # Per-sensor time series for the ISM page hover graphs
+            query = self._query()
+            sid = (query.get('id') or [''])[0]
+            try:
+                hours = min(float((query.get('hours') or ['24'])[0]), 72.0)
+            except ValueError:
+                hours = 24.0
+            self._send_json(ism.ism_sensor_history(sid, hours), code=200)
         elif self.path.startswith('/adsblog.json'):
             # Newest-first tail of the persistent decoded-frame log
             query = self._query()
@@ -634,6 +756,19 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header('Content-type', 'text/html; charset=utf-8')
             self.end_headers()
             self.wfile.write(POCSAG_HTML.encode())
+        elif self.path == '/ism' or self.path == '/ism.html':
+            # ISM page: decoded 433.92 MHz sensor telemetry
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(ISM_HTML.encode())
+        elif self.path == '/dab' or self.path == '/dab.html':
+            # DAB+ page: ensemble + programme info + MOT slideshow of the
+            # dongle in the DAB+ role
+            self.send_response(200)
+            self.send_header('Content-type', 'text/html; charset=utf-8')
+            self.end_headers()
+            self.wfile.write(DAB_HTML.encode())
         elif self.path == '/tuner' or self.path == '/tuner.html':
             self.send_response(200)
             self.send_header('Content-type', 'text/html; charset=utf-8')
@@ -672,10 +807,18 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(tracks, code=200)
 
         elif self.path.split('?')[0] == '/adsb_coverage.json':
-            # Convex hull of every aircraft position in the persistent
-            # registry (adsb_aircrafts, all-time) — the ADS-B map's
-            # coverage shape
-            self._send_json(adsb.coverage_hull(), code=200)
+            # Convex hull of aircraft positions from the persistent
+            # registry (adsb_aircrafts) — the ADS-B map's coverage
+            # shape. ?hours=N limits it to aircraft heard within the
+            # last N hours (the dashboard's coverage slider); without
+            # it the hull spans the entire registry.
+            query = self._query()
+            try:
+                hours = float((query.get('hours') or [''])[0])
+            except ValueError:
+                hours = None
+            self._send_json(adsb.coverage_hull(
+                hours if hours and hours > 0 else None), code=200)
 
         elif self.path.startswith('/aislog.json'):
             # Tail of the persistent AIS message log (?count=N, max 2000)
@@ -889,6 +1032,95 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                 return
             set_dongle_paused(dev, on)
             self._send_json({'success': True, 'paused': bool(entry.get('paused'))}, code=200)
+        elif self.path.split('?')[0] == '/auto_sat_dongle':
+            # Toggle one dongle's auto-join satellite passes (the checkbox
+            # under the role dropdown on the dongle card):
+            # /auto_sat_dongle?d=<id>&on=1 — while the dongle listens in a
+            # dedicated role (AIS/ADS-B/...), it leaves that role when a
+            # pass starts and returns to it after set. The flag persists
+            # in the dongles table.
+            query = self._query()
+            dev = (query.get('d') or [''])[0].strip()
+            on = (query.get('on') or [''])[0].strip().lower() not in ('', '0', 'false', 'off', 'no')
+            entry = state.sdrs.get(dev)
+            if entry is None:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            set_dongle_auto_sat(dev, on)
+            self._send_json({'success': True, 'auto_sat': bool(entry.get('auto_sat'))}, code=200)
+        elif self.path.split('?')[0] == '/gain_dongle':
+            # Toggle one dongle's tuner gain between AGC (automatic) and
+            # the calibrated fixed gain: /gain_dongle?d=<id>&on=1 — the
+            # capture is restarted so the change takes effect at once.
+            query = self._query()
+            dev = (query.get('d') or [''])[0].strip()
+            on = (query.get('on') or [''])[0].strip().lower() not in ('', '0', 'false', 'off', 'no')
+            entry = state.sdrs.get(dev)
+            if entry is None:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            set_dongle_gain_auto(dev, on)
+            self._send_json({'success': True, 'gain_auto': bool(entry.get('gain_auto'))}, code=200)
+        elif self.path.split('?')[0] == '/direct_sample_dongle':
+            # Toggle one dongle's direct sampling mode (the checkbox in
+            # the manual section of its dashboard card):
+            # /direct_sample_dongle?d=<id>&on=1 bypasses the R820T tuner
+            # (rtl_tcp control command 0x09, Q-ADC) so the dongle receives
+            # HF below 24 MHz — the manual tune then accepts 0.5-1766 MHz (HF + tuner).
+            # on=0 returns to the tuner. Persists in the dongles table; the
+            # capture restarts so the change takes effect at once.
+            query = self._query()
+            dev = (query.get('d') or [''])[0].strip()
+            on = (query.get('on') or [''])[0].strip().lower() not in ('', '0', 'false', 'off', 'no')
+            entry = state.sdrs.get(dev)
+            if entry is None:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            if not set_dongle_direct_sample(dev, on):
+                self._send_json({'success': False,
+                                 'error': 'Direct sampling not available on Blog V4/V4L — '
+                                          'they receive HF natively (upconverter); Q-ADC mode gives no signal'},
+                                code=400)
+                return
+            self._send_json({'success': True, 'direct_sample': bool(entry.get('direct_sample'))}, code=200)
+        elif self.path.split('?')[0] == '/bias_dongle':
+            # Toggle one dongle's bias tee (RTL-SDR Blog V4/V4L only):
+            # /bias_dongle?d=<id>&on=1 powers an LNA / active antenna
+            # over the coax — rtl_tcp control command 0x0e, understood
+            # only by the rtlsdrblog fork's rtl_tcp on the dongle host.
+            # Persists in the dongles table and is re-asserted on every
+            # connect; applied live when a capture is running.
+            query = self._query()
+            dev = (query.get('d') or [''])[0].strip()
+            on = (query.get('on') or [''])[0].strip().lower() not in ('', '0', 'false', 'off', 'no')
+            entry = state.sdrs.get(dev)
+            if entry is None:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            if not set_dongle_bias_tee(dev, on):
+                self._send_json({'success': False,
+                                 'error': 'Bias tee not supported on this dongle '
+                                          '(needs a Blog V4/V4L on a fork-rtl_tcp host)'}, code=400)
+                return
+            self._send_json({'success': True, 'bias_tee': bool(entry.get('bias_tee'))}, code=200)
+        elif self.path.split('?')[0] == '/sat_mode':
+            # Set one dongle's satellite tracking mode (the role dropdown's
+            # Meteor/ISS options on the dongle card):
+            # /sat_mode?d=<id>&mode=meteor|iss — which pass family this
+            # dongle follows (the two modes replaced the single
+            # auto-tracking mode). The mode persists in the dongles table.
+            query = self._query()
+            dev = (query.get('d') or [''])[0].strip()
+            mode = (query.get('mode') or [''])[0].strip().lower()
+            if mode not in state.SAT_MODES:
+                self._send_json({'success': False,
+                                 'error': "mode must be one of: " + ", ".join(state.SAT_MODES)}, code=400)
+                return
+            if dev not in state.sdrs:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            set_dongle_sat_mode(dev, mode)
+            self._send_json({'success': True, 'sat_mode': mode}, code=200)
         elif self.path.split('?')[0] == '/tune':
             # Manual tune (dongle reception test, e.g. FM broadcast radio):
             # /tune?f=89.7 parks the dongle on a frequency and pauses the
@@ -903,7 +1135,7 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                     # During a pass the scheduler owns the frequency: parking
                     # here would record the idle band under the pass's name
                     if not state.is_pass_active:
-                        state.current_frequency = 137912500
+                        state.current_frequency = METEOR_LRPT_HZ
                         state.current_sat_name = "idle"
                 state.log_console("🛰 Manual tune off — satellite tracking resumed")
                 self._send_json({"success": True, "mode": "auto"}, code=200)
@@ -913,8 +1145,16 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 self._send_json({"success": False, "error": "Invalid frequency"}, code=400)
                 return
-            if not 24.0 <= mhz <= 1766.0:
-                self._send_json({"success": False, "error": "Frequency out of R820T range (24-1766 MHz)"}, code=400)
+            # HF-capable primary dongle (direct sampling on, or a Blog
+            # V4/V4L with native HF upconverter) accepts the UNION range
+            # 0.5-1766 MHz: below 24 MHz via direct sampling/upconverter,
+            # above via the tuner (the capture gates 0x09 on the freq)
+            pe = state.sdrs.get(state.primary_dongle) or {}
+            hf_ok = bool(pe.get('direct_sample')) or 'Blog V4' in (pe.get('usb_name') or '')
+            lo = 0.5 if hf_ok else 24.0
+            if not lo <= mhz <= 1766.0:
+                rng = "HF + tuner range (0.5-1766 MHz)" if hf_ok else "R820T range (24-1766 MHz)"
+                self._send_json({"success": False, "error": f"Frequency out of {rng}"}, code=400)
                 return
             if pass_active:
                 state.log_console("Tune rejected: satellite pass in progress", "warn")
@@ -977,15 +1217,21 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             dev = (query.get('d') or [''])[0]
             f = (query.get('f') or [''])[0].strip().lower()
             bw = (query.get('bw') or [''])[0].strip().lower()
+            mode = (query.get('mode') or [''])[0].strip().lower()
             entry = state.sdrs.get(dev)
             if entry is None:
                 self._send_json({"success": False, "error": "Unknown dongle"}, code=404)
                 return
+            if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') \
+                    or entry.get('pocsag') or entry.get('adsb'):
+                # A dongle dedicated to AIS or Orbcomm reception is parked
+                # on its mode's band - retuning it would stop reception
+                self._send_json({'success': False, 'error': 'Dongle is dedicated to AIS'}, code=400)
+                return
             # Optional demod (recorded) bandwidth override in kHz — the IQ
             # low-pass cutoff ahead of the FM discriminator. bw=auto clears.
-            # A bw-only request (no f) leaves the frequency untouched.
+            bw_hz = None
             if bw:
-                bw_hz = None
                 if bw not in ('auto', 'sync'):
                     try:
                         khz = float(bw)
@@ -1001,10 +1247,9 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                         state.manual_dongle_bw.pop(dev, None)
                     else:
                         state.manual_dongle_bw[dev] = bw_hz
+                state.log_console(f"🎚 Dongle {dev} demod bandwidth: {bw_hz / 1000:g} kHz" if bw_hz else f"🎚 Dongle {dev} demod bandwidth back to auto")
             # Optional demod mode override: am/usb/lsb/cw/fm, auto clears
             # (auto = FM everywhere except the airband, which is AM).
-            # A mode-only request leaves frequency and bandwidth untouched.
-            mode = (query.get('mode') or [''])[0].strip().lower()
             if mode:
                 if mode not in ('auto', 'am', 'usb', 'lsb', 'cw', 'fm'):
                     self._send_json({'success': False, 'error': 'Unknown mode (auto/am/usb/lsb/cw/fm)'}, code=400)
@@ -1015,18 +1260,14 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                     else:
                         state.manual_dongle_mode[dev] = mode
                 state.log_console(f"Dongle {dev} demod mode: {mode}")
-                if not f:
-                    self._send_json({'success': True, 'mode': 'demod', 'demod_mode': mode}, code=200)
-                    return
-                state.log_console(f"🎚 Dongle {dev} demod bandwidth: {bw_hz / 1000:g} kHz" if bw_hz else f"🎚 Dongle {dev} demod bandwidth back to auto")
-                if not f:
-                    self._send_json({"success": True, "mode": "bw", "bandwidth_khz": bw_hz / 1000 if bw_hz else None}, code=200)
-                    return
-            if entry.get('ais') or entry.get('orbcomm') or entry.get('aprs') \
-                    or entry.get('pocsag') or entry.get('adsb'):
-                # A dongle dedicated to AIS or Orbcomm reception is parked
-                # on its mode's band - retuning it would stop reception
-                self._send_json({'success': False, 'error': 'Dongle is dedicated to AIS'}, code=400)
+            # A bw-only / mode-only request (no f) must NOT fall through to
+            # the sync below — that used to clear the frequency override,
+            # so pressing Enter in the dashboard bandwidth field silently
+            # reset the dongle's tuned frequency
+            if not f and (bw or mode):
+                self._send_json({'success': True, 'mode': 'override',
+                                 'bandwidth_khz': bw_hz / 1000 if bw_hz else None,
+                                 'demod_mode': mode or None}, code=200)
                 return
             if f in ('', 'auto', 'sync'):
                 with state.status_lock:
@@ -1039,8 +1280,24 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             except ValueError:
                 self._send_json({"success": False, "error": "Invalid frequency"}, code=400)
                 return
-            if not 24.0 <= mhz <= 1766.0:
-                self._send_json({"success": False, "error": "Frequency out of R820T range (24-1766 MHz)"}, code=400)
+            # Direct sampling (Q-ADC, tuner bypassed) opens HF: 0.5-28.8 MHz;
+            # otherwise the R820T tuner range applies. Exception: the Blog
+            # V4/V4L upconvert HF natively (the fork's rtl-sdr drives them
+            # below 24 MHz through the normal tuner path), so they accept
+            # the HF range without direct sampling. At the station's
+            # 2.4 Msps the direct-sampled baseband spans 0-2.4 MHz and higher
+            # HF aliases into it (mod 2.4 MHz).
+            # HF-capable dongle (direct sampling on, or a Blog V4/V4L with
+            # native HF upconverter) accepts the UNION range 0.5-1766 MHz:
+            # below 24 MHz via direct sampling/upconverter, above via the
+            # tuner (the capture gates 0x09 on the tuned freq)
+            hf_native = 'Blog V4' in (entry.get('usb_name') or '')
+            if entry.get('direct_sample') or hf_native:
+                lo, hi, rng = 0.5, 1766.0, "HF + tuner range (0.5-1766 MHz)"
+            else:
+                lo, hi, rng = 24.0, 1766.0, "R820T range (24-1766 MHz)"
+            if not lo <= mhz <= hi:
+                self._send_json({"success": False, "error": f"Frequency out of {rng}"}, code=400)
                 return
             with state.status_lock:
                 state.manual_dongle_freq[dev] = int(round(mhz * 1e6))
@@ -1128,11 +1385,7 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({'success': False, 'error': 'Dongle is in a dedicated role (AIS/Orbcomm/APRS/POCSAG)'}, code=400)
                 return
             stop = (query.get('stop') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
-            with state.status_lock:
-                if stop:
-                    state.manual_recording.pop(dev, None)
-                else:
-                    state.manual_recording[dev] = True
+            set_manual_recording(dev, not stop)
             if stop:
                 state.log_console(f"⏹ Manual recording stop requested (dongle {dev})")
             else:
@@ -1157,6 +1410,35 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             dev = (query.get('d') or [''])[0]
             on = (query.get('on') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
             ok = set_dongle_pocsag(dev, on)
+            self._send_json({'success': ok}, code=200 if ok else 404)
+        elif self.path.split('?')[0] == '/ism_dongle':
+            # Switch one dongle between satellite tracking and the ISM
+            # sensor role: /ism_dongle?d=<id>&on=1 parks it on 433.92 MHz
+            # and decodes the 433 MHz thermo-hygrometer telemetry.
+            query = self._query()
+            dev = (query.get('d') or [''])[0]
+            on = (query.get('on') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
+            ok = set_dongle_ism(dev, on)
+            self._send_json({'success': ok}, code=200 if ok else 404)
+        elif self.path.split('?')[0] == '/dab_dongle':
+            # Switch one dongle between satellite tracking and the DAB+
+            # broadcast-radio role: /dab_dongle?d=<id>&on=1 dedicates it
+            # to the DAB+ ensemble decoded by welle-cli (decoding/dab.py);
+            # on=0 returns it to the satellites. The capture thread
+            # restarts in the new role.
+            query = self._query()
+            dev = (query.get('d') or [''])[0]
+            on = (query.get('on') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
+            ok = set_dongle_dab(dev, on)
+            self._send_json({'success': ok}, code=200 if ok else 404)
+        elif self.path.startswith('/dab_channel'):
+            # Retune the DAB+ receiver to another ensemble channel:
+            # /dab_channel?d=<id>&ch=7A — persisted with the role; the
+            # capture thread restarts welle-cli with the new -c.
+            query = self._query()
+            dev = (query.get('d') or [''])[0]
+            ch = (query.get('ch') or [''])[0]
+            ok = dab.set_dab_channel(dev, ch)
             self._send_json({'success': ok}, code=200 if ok else 404)
         elif self.path.split('?')[0] == '/fit_bw':
             # Fit the recorded (demod) bandwidth of one dongle to the signal
@@ -1185,6 +1467,10 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                 self._send_json({"error": "Unknown dongle"}, code=404)
                 return
             state.log_console(f"🔊 Live audio listener connected ({self.client_address[0]}, dongle {dev})")
+            # Listener count on the ring: the dedicated decode roles only
+            # spend CPU demodulating while someone is actually listening
+            with entry['la']['cond']:
+                entry['la']['listeners'] = entry['la'].get('listeners', 0) + 1
             self.send_response(200)
             self.send_header('Content-type', 'audio/wav')
             self.send_header('Cache-Control', 'no-cache')
@@ -1216,6 +1502,9 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                     self.wfile.write(data)
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                 pass  # listener disconnected
+            finally:
+                with entry['la']['cond']:
+                    entry['la']['listeners'] = max(0, entry['la'].get('listeners', 0) - 1)
             state.log_console(f"🔊 Live audio listener disconnected ({self.client_address[0]}, dongle {dev})")
             return
         elif self.path.startswith('/decode/'):
@@ -1241,6 +1530,11 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             quality = quality_map().get(filename)
             if quality is not None:
                 set_recording_quality(filename, quality)
+            # The pass waterfall (<base>.waterfall.png) when the pass left
+            # one — the page shows it next to the result without a refresh
+            wf_name = filename.replace('.wav', '.waterfall.png')
+            waterfall = wf_name if os.path.exists(recording_path(wf_name)) \
+                else None
             if decoded:
                 self.send_response(200)
                 self.send_header('Content-type', 'application/json')
@@ -1248,7 +1542,8 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({
                     "success": True,
                     "png": filename.replace('.wav', '.png'),
-                    "quality": quality
+                    "quality": quality,
+                    "waterfall": waterfall,
                 }).encode())
             else:
                 state.log_console(f"Decode failed for {filename}: {err}", "error")
@@ -1258,7 +1553,8 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                 self.wfile.write(json.dumps({
                     "success": False,
                     "error": err,
-                    "quality": quality
+                    "quality": quality,
+                    "waterfall": waterfall,
                 }).encode())
         elif self.path.startswith('/delete/'):
             filename = self.path[8:]
@@ -1300,6 +1596,15 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
                     if os.path.exists(thumb):
                         os.remove(thumb)
                         deleted.append(os.path.basename(thumb))
+                    # The pass waterfall diagram (and its thumbnail)
+                    wf_png = base + '.waterfall.png'
+                    if os.path.exists(wf_png):
+                        os.remove(wf_png)
+                        deleted.append(os.path.basename(wf_png))
+                        wf_thumb = wf_png[:-4] + THUMB_SUFFIX
+                        if os.path.exists(wf_thumb):
+                            os.remove(wf_thumb)
+                            deleted.append(os.path.basename(wf_thumb))
                     # Raw IQ capture and the SatDump product directories
                     # belong to the recording too - deleting takes the full set
                     iq_path = base + '.iq.u8'

@@ -2,11 +2,13 @@
 import glob
 import json
 import os
+import threading
+import time
 from datetime import datetime, timedelta
 
 from .. import db
 from .. import state
-from ..config import RECORD_DIR, RECORD_LOCAL_DIR, UTC_OFFSET
+from ..config import (RECORD_DIR, RECORD_LOCAL_DIR, UTC_OFFSET, utc_to_local)
 from ..decoding.decode import read_decode_marker
 
 def log_pass(sat_name, frequency, max_alt, duration_min, rise_time, set_time, signal_peak, decoded, png_file, wav_file, quality=None, satnogs=None):
@@ -23,8 +25,8 @@ def log_pass(sat_name, frequency, max_alt, duration_min, rise_time, set_time, si
     """
     rise_ts = rise_time.timestamp()
     set_ts = set_time.timestamp()
-    rise_local = (rise_time + timedelta(hours=UTC_OFFSET)).strftime("%a %d.%m %H:%M")
-    set_local = (set_time + timedelta(hours=UTC_OFFSET)).strftime("%H:%M")
+    rise_local = utc_to_local(rise_time).strftime("%a %d.%m %H:%M")
+    set_local = utc_to_local(set_time).strftime("%H:%M")
     satnogs_json = json.dumps(satnogs) if satnogs is not None else None
     with db.write() as cur:
         row = cur.execute(
@@ -159,6 +161,12 @@ def _scan_recordings(root, qualities, active_wav):
                            "size_mb": round(os.path.getsize(path.replace('.wav', '.iq.u8'))
                                             / (1024*1024), 1)}
                           if os.path.exists(path.replace('.wav', '.iq.u8')) else None,
+                    # Pass waterfall diagram (spectrogram of the raw IQ or
+                    # the WAV audio), generated for every recorded pass —
+                    # shown in the UI next to the decode image
+                    "waterfall": (f.replace('.wav', '.waterfall.png')
+                                  if os.path.exists(path.replace('.wav', '.waterfall.png'))
+                                  else None),
                     # Every generated decode product (SatDump product
                     # directories next to the recording, e.g. <base>_lrpt/,
                     # including their image subdirectories - see
@@ -175,13 +183,20 @@ def _scan_recordings(root, qualities, active_wav):
     return recordings
 
 
-def get_recordings():
-    """List available recordings (with reception quality where known).
+# The recordings list is cached and rescanned in the BACKGROUND: the
+# archive is a network share (hundreds of files, several stat calls
+# each), so a synchronous scan blocks callers for seconds — it ran
+# inside the waterfall WebSocket push loop (via the status/recordings
+# topics) and froze the waterfall rows on page reload.
+_REC_CACHE = []
+_REC_LOCK = threading.Lock()
+_REC_LAST = 0.0
+_REC_SCANNING = False
+REC_SCAN_STALE_SECS = 15.0
 
-    The fresh recordings sit in the LOCAL capture dir (RECORD_LOCAL_DIR)
-    until the archiver moves them to the archive (RECORD_DIR - a network
-    share); both are listed, the local copy winning while a family
-    straddles the two mid-move. A single-directory setup scans once."""
+
+def _scan_recordings_all():
+    """The real scan (former get_recordings body)."""
     qualities = quality_map()
     with state.status_lock:
         active_wav = state.current_wav_path if state.is_recording else None
@@ -193,3 +208,50 @@ def get_recordings():
     for r in local:
         merged[r["filename"]] = r
     return [merged[k] for k in sorted(merged, reverse=True)]
+
+
+_REC_DIRS = None
+
+
+def _update_cache(recs):
+    global _REC_LAST, _REC_CACHE, _REC_DIRS
+    with _REC_LOCK:
+        _REC_CACHE = recs
+        _REC_LAST = time.time()
+        _REC_DIRS = (os.path.realpath(RECORD_DIR),
+                     os.path.realpath(RECORD_LOCAL_DIR))
+
+
+def _rescan_recordings():
+    global _REC_SCANNING
+    try:
+        _update_cache(_scan_recordings_all())
+    except Exception:
+        pass
+    finally:
+        _REC_SCANNING = False
+
+
+def get_recordings():
+    """Cached recordings list. The first call (or a change of the
+    recording dirs) scans synchronously; afterwards a stale cache is
+    refreshed in a BACKGROUND thread — the NFS archive scan must never
+    block the caller (it ran inside the waterfall WebSocket push loop
+    and froze the waterfall rows on page reload)."""
+    global _REC_SCANNING
+    with _REC_LOCK:
+        cache = list(_REC_CACHE)
+        dirs = (os.path.realpath(RECORD_DIR),
+                os.path.realpath(RECORD_LOCAL_DIR))
+        empty = not _REC_CACHE
+        changed = _REC_DIRS != dirs
+        stale = time.time() - _REC_LAST > REC_SCAN_STALE_SECS
+        busy = _REC_SCANNING
+    if empty or changed:
+        _rescan_recordings()          # synchronous: first use / moved dirs
+        with _REC_LOCK:
+            return list(_REC_CACHE)
+    if stale and not busy:
+        _REC_SCANNING = True
+        threading.Thread(target=_rescan_recordings, daemon=True).start()
+    return cache

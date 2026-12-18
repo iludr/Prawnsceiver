@@ -25,8 +25,31 @@ function fmtDateTime(ts) {
 
 function cell(v, cls, dash) { return '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + (v === null || v === undefined ? '<span class="na">' + (dash || '—') + '</span>' : v) + '</td>'; }
 
+// Status dot of an aircraft: airborne (blue) vs on ground (orange) —
+// the last surface/airborne position message decides; an aircraft
+// without one yet shows a dash.
+function stCell(a) {
+    if (a.onground === true) return '<td><span style="color:#f39c12">●</span> on ground</td>';
+    if (a.onground === false) return '<td><span style="color:#4da6ff">●</span> airborne</td>';
+    return cell(null);
+}
+
+// Country flag from the ISO country code (regional indicator symbols)
+function flagEmoji(code) {
+    if (!code || code.length !== 2) return '';
+    return String.fromCodePoint(...code.toUpperCase().split('').map(c => 127397 + c.charCodeAt(0)));
+}
+
+// Military flag in its own column (operator request 2026-10-25: the
+// icon sat inline in the ICAO cell, easy to miss).
+function milCell(a) {
+    return a.military
+        ? '<td><span class="milbadge" title="ICAO address in a military block">🪖</span></td>'
+        : '<td><span class="na">—</span></td>';
+}
+
 // ---------- persistent aircraft registry (restored from the database) ------
-// One row per plane heard in the last 24 h (the station keeps every
+// One row per plane heard in the last 7 days (the station keeps every
 // aircraft ever in the adsb_aircrafts table) with everything merged
 // (latest callsign, altitude, speed, track, vertical rate and position
 // of that aircraft) plus the message history — the track-mode checkbox
@@ -38,7 +61,10 @@ const selectedAircraft = new Set(); // ICAOs whose path is drawn
 const trackLayers = {};          // ICAO -> Leaflet polyline
 const TRACK_COLORS = ['#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff', '#c77dff',
                       '#ff9770', '#70d6ff', '#b5e48c', '#f7a072', '#9bd1e5'];
-const REG_HEAD_PLAIN = '<th>callsign</th><th>ICAO</th><th>alt</th>'
+const REG_HEAD_PLAIN = '<th>callsign</th>'
+    + '<th title="airborne / on ground (from the last position message)">st</th>'
+    + '<th title="military — ICAO address in a military block (heuristic)">🪖</th>'
+    + '<th>ICAO</th><th>alt</th>'
     + '<th>speed</th><th>track</th><th>v/s</th><th>position</th>'
     + '<th>first seen</th><th>last seen</th><th>total msgs</th>'
     + '<th>message history</th>';
@@ -71,8 +97,8 @@ function renderRegistryPage() {
         'aircraft ' + (start + 1) + '–' + (start + slice.length)
         + ' of ' + regAircraft.length;
     if (!regAircraft.length) {
-        rows.innerHTML = '<tr><td colspan="' + (trackMode ? 12 : 11)
-            + '" class="muted">No aircraft heard in the last 24 h — the registry fills as aircraft come into range.</td></tr>';
+        rows.innerHTML = '<tr><td colspan="' + (trackMode ? 14 : 13)
+            + '" class="muted">No aircraft heard in the last 7 days — the registry fills as aircraft come into range.</td></tr>';
         return;
     }
     let html = '';
@@ -98,14 +124,19 @@ function renderRegistryPage() {
         const spd = a.speed_kt !== null && a.speed_kt !== undefined ? a.speed_kt + ' kt' : null;
         const trk = a.track_deg !== null && a.track_deg !== undefined ? a.track_deg + '\u00b0' : null;
         const vs = a.vs_fpm !== null && a.vs_fpm !== undefined ? a.vs_fpm + ' fpm' : null;
-        html += '<tr>'
+        html += '<tr data-icao="' + esc(a.icao) + '"'
+            + (selectedPlane === a.icao ? ' class="sel"' : '') + '>'
             + (trackMode
-                ? '<td><input type="checkbox"'
+                ? '<td class="ck"><input type="checkbox"'
                     + (selectedAircraft.has(a.icao) ? ' checked' : '')
                     + ' onchange="trackToggle(\'' + esc(a.icao) + '\', this.checked)"></td>'
                 : '')
             + '<td class="cs">' + esc(a.callsign || '') + '</td>'
-            + '<td class="icao">' + esc(a.icao) + '</td>'
+            + stCell(a)
+            + milCell(a)
+            + '<td class="icao">' + (a.country_code ? flagEmoji(a.country_code) + ' ' : '') + esc(a.icao)
+            + (a.country ? ' <span class="na">' + esc(a.country) + '</span>' : '')
+            + '</td>'
             + cell(alt)
             + cell(spd)
             + cell(trk)
@@ -116,7 +147,8 @@ function renderRegistryPage() {
             + '<td>' + (a.msgs || 0) + '</td>'
             + '<td><details' + (regOpen.has(a.icao) ? ' open' : '')
             + ' ontoggle="regToggle(\'' + esc(a.icao) + '\', this.open)">'
-            + '<summary>' + recent.length + ' messages (last 10)</summary>'
+            + '<summary>' + (a.recent === undefined ? 'load history…'
+                : recent.length + ' messages (last 20)') + '</summary>'
             + '<table class="regmsgs"><thead><tr><th>time</th><th>DF</th>'
             + '<th>type</th><th>callsign</th><th>position</th><th>raw frame</th>'
             + '</tr></thead><tbody>' + msgs + '</tbody></table>'
@@ -124,6 +156,14 @@ function renderRegistryPage() {
     }
     rows.innerHTML = html;
 }
+
+// registry row click -> highlight the plane on the map (checkbox and
+// message-details clicks must not trigger it)
+document.getElementById('regrows').addEventListener('click', ev => {
+    if (ev.target.closest('input, summary')) return;
+    const tr = ev.target.closest('tr[data-icao]');
+    if (tr) selectPlane(tr.dataset.icao, false);
+});
 
 async function loadRegistry() {
     try {
@@ -133,7 +173,20 @@ async function loadRegistry() {
     }
 }
 
-function regToggle(icao, open) { if (open) regOpen.add(icao); else regOpen.delete(icao); }
+function regToggle(icao, open) {
+    if (open) {
+        regOpen.add(icao);
+        // the registry payload is slimmed (no message history) — fetch
+        // this aircraft's history on first expand
+        const a = regAircraft.find(x => x.icao === icao);
+        if (a && a.recent === undefined) {
+            fetch('/adsb_msgs.json?icao=' + encodeURIComponent(icao))
+                .then(r => r.json())
+                .then(d => { a.recent = d.recent || []; renderRegistryPage(); })
+                .catch(() => {});
+        }
+    } else regOpen.delete(icao);
+}
 
 // ---------- path history on the map (like the AIS ship tracks) ----------
 function toggleTrackMode() {
@@ -199,7 +252,7 @@ async function drawTrack(icao) {
     }
 }
 
-setInterval(() => { if (!adsbWsLive()) loadRegistry(); }, 30000);
+setInterval(loadRegistry, 30000);   // also while the WS is live: the registry has no WS topic
 setInterval(loadCoverage, 300000);
 loadRegistry();
 document.getElementById('trackmode-btn').addEventListener('click', toggleTrackMode);
@@ -216,7 +269,29 @@ document.getElementById('reg-next').addEventListener('click',
 
 let map = null, markers = {}, fitted = false;
 let regAircraft = [];
-let mapStats = { onMap: 0, stale: 0, noPos: 0 };
+let mapStats = { onMap: 0, noPos: 0 };
+
+// ---------- station position + range rings ----------
+// Black dot at the station (Hochweg 50, Regensburg) with light grey
+// circles every 50 km as a range indicator.
+let stationLayer = null;
+function drawStation(st) {
+    if (!map || !st || st.lat === undefined) return;
+    if (stationLayer) { map.removeLayer(stationLayer); stationLayer = null; }
+    stationLayer = L.layerGroup();
+    for (let km = 50; km <= 400; km += 50) {
+        L.circle([st.lat, st.lon], {
+            radius: km * 1000, color: '#8a8a8a', weight: 1.5,
+            dashArray: '4 5', fillColor: '#aaaaaa', fillOpacity: 0.06,
+            interactive: false
+        }).addTo(stationLayer);
+    }
+    L.circleMarker([st.lat, st.lon], {
+        radius: 6, color: '#ffffff', weight: 1.5,
+        fillColor: '#000000', fillOpacity: 1
+    }).bindTooltip('Station (Hochweg 50, Regensburg)').addTo(stationLayer);
+    stationLayer.addTo(map);
+}
 
 function initMap() {
     if (typeof L === 'undefined') {
@@ -233,30 +308,53 @@ function initMap() {
     document.getElementById('fitbtn').onclick = () => { fitted = false; fitAircraft(); };
 }
 
-function planePopup(a, age) {
-    const pos = (a.lat !== undefined && a.lat !== null)
-        ? a.lat.toFixed(4) + ', ' + a.lon.toFixed(4) : '—';
-    const seenAt = new Date(a.last_seen * 1000).toLocaleTimeString();
-    return '<b>' + esc(a.callsign || a.icao) + '</b> · ' + esc(a.icao) + '<br>'
-        + (a.alt_ft !== undefined && a.alt_ft !== null ? a.alt_ft + ' ft' : '—')
-        + ' · ' + (a.speed_kt !== undefined && a.speed_kt !== null ? a.speed_kt + ' kt' : '—')
-        + ' · ' + (a.track_deg !== undefined && a.track_deg !== null ? a.track_deg + '°' : '—')
-        + '<br>' + pos + ' · last seen ' + seenAt + ' (' + age + ' s ago)';
+// Marker color: airborne planes get a continuous altitude gradient —
+// orange at low altitude through to violet at very high altitude;
+// on the ground is grey; military is red and blinks (CSS class 'mil').
+function adsbAltColor(a) {
+    // military is NOT red — the blink (CSS class 'mil') marks it; the
+    // color stays on the altitude gradient like every other plane
+    if (a.onground) return '#888888';
+    const alt = a.alt_ft;
+    if (alt === undefined || alt === null) return '#f39c12';
+    const t = Math.min(1, Math.max(0, alt / 45000));   // 0..45k ft
+    const hue = 30 + (270 - 30) * t;                    // orange -> violet
+    return 'hsl(' + Math.round(hue) + ', 85%, 55%)';
+}
+
+// ---------- selection: registry row click <-> map marker click ----------
+let selectedPlane = null;
+
+function selectPlane(icao, scrollRow) {
+    selectedPlane = icao;
+    document.querySelectorAll('#regrows tr.sel').forEach(tr => tr.classList.remove('sel'));
+    if (icao) {
+        const tr = document.querySelector('#regrows tr[data-icao="' + icao + '"]');
+        if (tr) {
+            tr.classList.add('sel');
+            if (scrollRow) tr.scrollIntoView({ block: 'nearest' });
+        }
+    }
+    for (const k in markers) {
+        const f = lastFix[k];
+        if (f && f.ac) markers[k].setIcon(planeIcon(f.ac));
+    }
 }
 
 function planeIcon(a) {
     const rot = (a.track_deg !== undefined && a.track_deg !== null) ? a.track_deg : 0;
-    const color = a.onground ? '#f39c12' : '#4da6ff';
+    const color = adsbAltColor(a);
     const shape = '<svg width="22" height="22" viewBox="0 0 24 24">'
         + '<path d="M12 1 L14 9 L21 12 L14 14.5 L14 19 L12 23 L10 19 L10 14.5 L3 12 L10 9 Z"'
         + ' fill="' + color + '" stroke="#10131f" stroke-width="0.8"/></svg>';
-    const stale = (Date.now() / 1000 - (heard[a.icao] || 0)) > 600;
     return L.divIcon({
         className: '',
         iconSize: [28, 28],
         iconAnchor: [14, 14],
         popupAnchor: [0, -12],
-        html: '<div class="planeIcon' + (stale ? ' stale' : '') + '">'
+        html: '<div class="planeIcon'
+            + (selectedPlane === a.icao ? ' sel' : '')
+            + (a.military ? ' mil' : '') + '">'
             + '<div class="rot" style="transform: rotate(' + rot + 'deg)">' + shape + '</div>'
             + (a.callsign ? '<div class="lbl">' + esc(a.callsign) + '</div>' : '')
             + '</div>'
@@ -269,12 +367,18 @@ function planeIcon(a) {
 // station's all-time registry (adsb_aircrafts, /adsb_coverage.json),
 // so the shape shows what our sky has EVER covered, not just the
 // current session. Refreshed every 5 min, live planes keep markers.
-let coverageLayer = null, coverageInfo = { points: 0, hours: 24 };
+let coverageLayer = null, coverageInfo = { points: 0 };
+let lastHullSig = '';   // mapped-aircraft set the hull was last drawn from
+// Coverage hull window: null = the all-time registry hull (the
+// original behavior), else the slider's hour count — only aircraft
+// HEARD within that window contribute their last position.
+let coverageHours = null;
 
 async function loadCoverage() {
     if (!map) return;
     try {
-        const c = await (await fetch('/adsb_coverage.json')).json();
+        const c = await (await fetch('/adsb_coverage.json'
+            + (coverageHours ? '?hours=' + coverageHours : ''))).json();
         coverageInfo = c;
         if (coverageLayer) { map.removeLayer(coverageLayer); coverageLayer = null; }
         if (c.hull && c.hull.length >= 3) {
@@ -283,7 +387,9 @@ async function loadCoverage() {
                 fillColor: '#5a6478', fillOpacity: 0.18, dashArray: '6 6'
             }).addTo(map);
             coverageLayer.bindPopup('🦀 Coverage — convex hull of '
-                + c.points + ' aircraft positions (entire registry)');
+                + c.points + ' aircraft positions'
+                + (coverageHours ? ' (heard last ' + coverageHours + ' h)'
+                                 : ' (entire registry)'));
             if (!fitted) fitted = true, fitAircraft();
         }
         updateMapStats();
@@ -295,10 +401,10 @@ async function loadCoverage() {
 function updateMapStats() {
     document.getElementById('mapstats').textContent =
         mapStats.onMap + ' aircraft with position on the map'
-        + (mapStats.stale ? ' · ' + mapStats.stale + ' faded (not heard for 10+ min)' : '')
         + (mapStats.noPos ? ' · ' + mapStats.noPos + ' without position yet' : '')
         + (coverageInfo.points
-            ? ' · coverage: ' + coverageInfo.points + ' aircraft positions (all-time registry)' : '');
+            ? ' · coverage: ' + coverageInfo.points + ' aircraft positions'
+              + (coverageHours ? ' (last ' + coverageHours + ' h)' : ' (all-time)') : '');
 }
 
 function fitAircraft() {
@@ -317,7 +423,7 @@ function updateMap(aircraft) {
     if (!map) return;
     const now = Date.now() / 1000;
     const seen = new Set();
-    let onMap = 0, noPos = 0, staleCount = 0;
+    let onMap = 0, noPos = 0;
     for (const a of aircraft) {
         if (a.lat === undefined || a.lat === null || a.lon === undefined || a.lon === null) { noPos++; continue; }
         seen.add(String(a.icao));
@@ -344,12 +450,10 @@ function updateMap(aircraft) {
         } else {
             f.ac = a;    // fresher row (callsign etc) for the popup
         }
-        const age = Math.max(0, Math.round(now - (heard[a.icao] || now)));
-        if (age > 600) staleCount++;
         let m = markers[a.icao];
         if (!m) {
             m = markers[a.icao] = L.marker([a.lat, a.lon], { title: a.callsign || a.icao }).addTo(map);
-            m.bindPopup(planePopup(a, age));
+            m.on('click', () => selectPlane(a.icao, true));
         } else if (newFix) {
             // ONLY a genuinely new fix writes the position directly.
             // A status push that repeats the same fix must leave the
@@ -360,14 +464,25 @@ function updateMap(aircraft) {
             m.setLatLng([a.lat, a.lon]);
         }
         m.setIcon(planeIcon(a));
-        m.setPopupContent(planePopup(a, age));
     }
     for (const k of Object.keys(markers)) {
-        if (!seen.has(k)) { map.removeLayer(markers[k]); delete markers[k]; delete lastFix[k]; delete heard[k]; }
+        // drop from the map when absent from the push OR not heard for
+        // MARKER_MAX_AGE_S — a gone-quiet plane must not linger as a
+        // faded ghost (the registry still keeps it)
+        if (!seen.has(k) || now - (heard[k] || 0) > MARKER_MAX_AGE_S) {
+            map.removeLayer(markers[k]); delete markers[k]; delete lastFix[k]; delete heard[k];
+        }
     }
     if (onMap && !fitted) fitted = true, fitAircraft();
-    mapStats = { onMap: onMap, stale: staleCount, noPos: noPos };
+    mapStats = { onMap: onMap, noPos: noPos };
     updateMapStats();
+    // the coverage hull follows the map: reload it when the set of
+    // mapped aircraft changed (new plane heard / one dropped)
+    const sig = [...seen].sort().join(',');
+    if (sig !== lastHullSig) {
+        lastHullSig = sig;
+        loadCoverage();
+    }
 }
 
 // ---------- dead reckoning: planes glide between real fixes ----------
@@ -377,6 +492,7 @@ function updateMap(aircraft) {
 // projection is capped so a plane that goes silent freezes in place
 // instead of flying off into fantasy; the next real fix snaps the
 // marker back onto the true path. Grounded planes never move.
+const MARKER_MAX_AGE_S = 120;  // map drops planes not heard for this long
 const EXTRAP_MS = 5000;        // advance the markers every 5 s
 const EXTRAP_MAX_SECS = 120;   // never project further than this
 const lastFix = {};            // icao -> last real fix + the aircraft row
@@ -401,11 +517,6 @@ function advanceMarkers() {
         if (!f) continue;
         const p = projectedLatLng(f, now);
         markers[icao].setLatLng(p);
-        if (f.ac) {   // keep the popup on the projected position too
-            const age = Math.max(0, Math.round(now - (heard[icao] || now)));
-            const pa = Object.assign({}, f.ac, { lat: p[0], lon: p[1] });
-            markers[icao].setPopupContent(planePopup(pa, age));
-        }
     }
 }
 setInterval(advanceMarkers, EXTRAP_MS);
@@ -413,8 +524,34 @@ setInterval(advanceMarkers, EXTRAP_MS);
 initMap();
 loadCoverage();   // the map exists now — the early call above only armed the timer
 
+// ---------- coverage hull window slider ----------
+// The hull redraws for the selected 'planes heard in the last X hours'
+// window; 'all-time' restores the original every-aircraft-ever hull.
+const covHours = document.getElementById('covhours');
+const covHoursVal = document.getElementById('covhours-val');
+const covAll = document.getElementById('covall');
+if (covHours && covHoursVal && covAll) {
+    coverageHours = parseInt(covHours.value, 10) || null;
+    covHoursVal.textContent = covHours.value + ' h';
+    covHours.addEventListener('input', () => {
+        covHoursVal.textContent = covHours.value + ' h';
+    });
+    // fetch on release ('change'), not on every drag tick
+    covHours.addEventListener('change', () => {
+        if (covAll.checked) return;
+        coverageHours = parseInt(covHours.value, 10) || null;
+        loadCoverage();
+    });
+    covAll.addEventListener('change', () => {
+        covHours.disabled = covAll.checked;
+        coverageHours = covAll.checked ? null : (parseInt(covHours.value, 10) || null);
+        loadCoverage();
+    });
+}
+
 // ---------- status header + map (WS 'adsb' / /adsb.json) ----------
 function applyAdsbStatus(s) {
+    if (s.station) drawStation(s.station);
     const st = s.stats || {};
     let frames = 0;
     const statTxt = Object.keys(st).map(k => k + ' ' + st[k]).join(' · ');
