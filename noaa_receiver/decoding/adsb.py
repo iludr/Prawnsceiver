@@ -51,7 +51,6 @@ rolling per-frame log in adsb_messages.
 import json
 import threading
 import time
-from collections import deque
 from datetime import datetime
 from math import asin, cos, radians, sin, sqrt
 

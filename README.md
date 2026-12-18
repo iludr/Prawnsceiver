@@ -57,6 +57,20 @@ Live at: https://prawnceiver.derusi.de
   give the satellite's live position (ECEF → lat/lon/alt); channels,
   decoded packets and a rolling message log show on the dashboard and
   at `/orbcomm`. The role survives restarts, like AIS
+- 📡 APRS packet radio — any dongle switches to the APRS role
+  (144.800 MHz European simplex, or 145.825 MHz for the ISS digipeater,
+  or 436.925 MHz for LASARsat GFSK 9600): Bell 202 AFSK / AX.25 UI
+  frames decoded in software, with a persistent every-station-ever
+  registry and live map at `/aprs`
+- 📟 POCSAG paging — any dongle switches to the POCSAG role
+  (466 MHz center): one 2.4 MHz capture covers the whole local paging
+  ecosystem, every channel found is decoded in parallel (2-FSK 1200
+  baud, batch framing), pages land in a rolling log at `/pocsag`
+- ✈️ ADS-B aircraft tracking — any dongle switches to the ADS-B role
+  (1090 MHz): Mode S extended squitters decoded in software (PPM
+  demod, CRC-24, CPR position, velocity), live aircraft map with
+  dead-reckoning between positions, persistent every-aircraft-ever
+  registry and coverage hull at `/adsb`
 - 📻 Mystery-carrier analysis — recordings of unknown signals can be
   decoded offline with `noaa_receiver/analysis/dmr.py`, a DMR (ETSI TS
   102 361) trunked-radio decoder for FM-demodulated WAVs: 4FSK slicing,
@@ -101,8 +115,16 @@ ARM); nothing in the code is platform-specific. What the station needs:
 - noaa_receiver/decoding/orbcomm.py — Orbcomm satellite-IoT downlink:
   band-scan channel detection, SDPSK demodulation, Fletcher-16 framing,
   Ephemeris position — pure NumPy
+- noaa_receiver/decoding/aprs.py — APRS packet radio (Bell 202 AFSK 1200 baud,
+  AX.25 UI frames, ISS digipeater + LASARsat GFSK 9600 support) — pure NumPy
+- noaa_receiver/decoding/pocsag.py — POCSAG paging decoder (2-FSK 1200 baud,
+  multi-channel batch decoding) — pure NumPy
+- noaa_receiver/decoding/adsb.py — ADS-B Mode S extended squitter decoder
+  (1090 MHz, PPM demod, CPR position, aircraft registry) — pure NumPy
 - noaa_receiver/analysis/dmr.py — offline DMR (Tier III) decoder for
   FM-demodulated WAV recordings
+- noaa_receiver/analysis/iqscan.py — pre-flight raw-IQ recording analysis
+  (spectrum, emitter detection, OOK remote decoding)
 
 ## Architecture
 
@@ -142,17 +164,23 @@ The `noaa_receiver/` package is grouped by topic:
 ```
 noaa_receiver/
 ├── config.py, calibration.py, state.py   # station core: config, dongle calibration, shared state
-│              # db.py (SQLite catalog: passes, dongles, TLEs, decode markers,
-│              #  AIS ships/messages + full backup/restore)
-├── decoding/   # decode.py (dispatch: SatDump meteor_m2-x_lrpt + sstv),
-│              # ais.py (AIS demod + ship database),
-│              # orbcomm.py (Orbcomm SDPSK demod, band scan, capture thread)
-├── analysis/   # dmr.py (offline DMR Tier III decoder, WAV in → bursts out)
-├── sdr/         # radio.py (rtl_tcp capture + recording), dsp.py (per-block DSP chain),
-│              # scan.py (frequency scanner)
-├── tracking/    # scheduler.py, passes.py (TLE prediction), plan.py, satnogs.py
-└── web/         # app.py (HTTP server), handler.py (endpoints), pages.py (+html/),
-               # history.py (pass history + recordings), thumbs.py
+├── db.py         # SQLite catalog: passes, dongles, TLEs, decode markers,
+│                 #  AIS ships/messages + full backup/restore
+├── archive.py    # local-first recording archiver (moves finished families to NFS)
+├── tuner.py      # Prawntuner: receive-antenna tuning sessions
+├── decoding/     # decode.py (dispatch: SatDump meteor_m2-x_lrpt + sstv),
+│                 # ais.py (AIS demod + ship database),
+│                 # orbcomm.py (Orbcomm SDPSK demod, band scan, capture thread),
+│                 # aprs.py (APRS Bell 202 AFSK / AX.25),
+│                 # pocsag.py (POCSAG paging), adsb.py (ADS-B Mode S)
+├── analysis/     # dmr.py (offline DMR Tier III decoder, WAV in → bursts out),
+│                 # iqscan.py (pre-flight raw-IQ recording analysis)
+├── sdr/          # radio.py (rtl_tcp capture + recording), dsp.py (per-block DSP chain),
+│                 # scan.py (frequency scanner)
+├── tracking/     # scheduler.py, passes.py (TLE prediction), plan.py, satnogs.py,
+│                 # txstatus.py (transmitter status)
+└── web/          # app.py (HTTP server), handler.py (endpoints), pages.py (+html/),
+                  # history.py (pass history + recordings), thumbs.py
 ```
 
 ## Setup

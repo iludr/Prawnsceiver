@@ -3,3 +3,10 @@ __pycache__/
 *.raw
 /tmp/
 server.log
+
+# Throwaway analysis outputs (waterfall PNGs generated from recordings)
+*_waterfall*.png
+
+# OS noise
+.DS_Store
+Thumbs.db

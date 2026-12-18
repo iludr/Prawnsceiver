@@ -120,7 +120,7 @@ tle_sync_requested = False
 tle_progress = {"active": False, "done": 0, "total": 0, "current": None}
 status_lock = threading.Lock()
 
-# AIS ship traffic (Danube vessels; see noaa_receiver/ais.py): filled by
+# AIS ship traffic (Danube vessels; see noaa_receiver/decoding/ais.py): filled by
 # the AIS capture thread when a dongle is dedicated via
 # calibration.AIS_DONGLE. ais_ships maps MMSI -> ship dict (name,
 # position, speed, course, ... last_seen); ais_nmea keeps the most recent

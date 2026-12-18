@@ -25,7 +25,7 @@ recalibrating a dongle (or plugging in a new one) never touches config.py.
 PRIMARY_DONGLE = "192.168.3.245:1234"
 
 # AIS dongle: id of a dongle dedicated to ship-traffic reception
-# (161.975/162.025 MHz, Danube vessels -- see noaa_receiver/ais.py). AIS
+# (161.975/162.025 MHz, Danube vessels -- see noaa_receiver/decoding/ais.py). AIS
 # needs a continuously listening receiver, so a dongle pinned here is
 # excluded from satellite tracking and never becomes the primary.
 # The FC0012's expected rtl_tcp id on the current host (192.168.3.245:1236

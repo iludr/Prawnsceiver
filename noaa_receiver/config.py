@@ -58,9 +58,6 @@ UTC_OFFSET = 2  # Germany UTC+2
 # NOAA 15/18/19 (POES) are NOT tracked: the constellation was
 # decommissioned Jun-Aug 2025 (NOAA-15 last, 2025-08-19) - APT and DSB
 # transmitters are off for good, so passes would be dead spectrum.
-# NOAA 15/18/19 (POES) are NOT tracked: the constellation was
-# decommissioned Jun-Aug 2025 (NOAA-15 last, 2025-08-19) - APT and DSB
-# transmitters are off for good, so passes would be dead spectrum.
 # ISS: ARISS SSTV (Robot 36) on 437.550 MHz during active events
 # Meteor-M 2-3/2-4: Russian weather satellites, LRPT digital downlink.
 # SatNOGS lists 137.9125 MHz, but the actual downlink is ~137.896-137.900 MHz
@@ -120,7 +117,7 @@ DOPPLER_APPLY_RANGE_HZ = 500_000
 MANUAL_TUNE_LOCKOUT_MINS = 5  # /tune rejected this close to a predicted pass
 DOPPLER_UPDATE_SECS = 10  # scheduler tick cadence; steps stay < ~1 kHz on ISS
 
-# AIS (ship traffic on the Danube; see noaa_receiver/ais.py): both AIS
+# AIS (ship traffic on the Danube; see noaa_receiver/decoding/ais.py): both AIS
 # channels (A: 161.975 MHz, B: 162.025 MHz) sit at +/-25 kHz around this
 # center, inside one 2.4 MHz capture - a dongle dedicated to AIS (pinned
 # by calibration.AIS_DONGLE) demodulates both from the same IQ stream
