@@ -409,6 +409,31 @@ function ensureDongleCard(d) {
             .catch(() => toast('Audio record failed: receiver unreachable', true));
     };
     recRow.appendChild(audioBtn);
+    // Live transcription toggle (/transcribe): streams this dongle's
+    // demodulated audio to the transcription backend (Voxtral realtime
+    // by default) — voice modes only make sense (AM/SSB/FM); captions
+    // appear in the 📝 Live transcription panel.
+    const trBtn = document.createElement('button');
+    trBtn.textContent = '\uD83D\uDCDD Transcribe';
+    trBtn.title = 'Live-transcribe this dongle\'s demodulated audio (voice modes: AM/SSB/FM) — captions appear in the Live transcription panel';
+    trBtn.className = 'btn btn-secondary btn-compact';
+    trBtn.type = 'button';
+    const sn_tr = d.id;
+    trBtn.onclick = () => {
+        const cur = !!(dongleCards[sn_tr] && dongleCards[sn_tr].lastD && dongleCards[sn_tr].lastD.transcribing);
+        fetch('/transcribe?d=' + encodeURIComponent(sn_tr) + (cur ? '&stop=1' : ''))
+            .then(r => r.json())
+            .then(data => {
+                if (data.success) {
+                    toast(cur ? 'Transcription stopped'
+                              : `Live transcription on dongle ${d.index}${d.primary ? ' \u2605' : ''} \u2014 captions appear in the \uD83D\uDCDD panel`);
+                } else {
+                    toast('Transcribe failed: ' + (data.error || 'unknown error'), true);
+                }
+            })
+            .catch(() => toast('Transcribe failed: receiver unreachable', true));
+    };
+    recRow.appendChild(trBtn);
     // Manual frequency override: 1 kHz steps (input + Tune), quick
     // nudges, and Sync to rejoin the shared frequency
     const tuneRow = document.createElement('div');
@@ -1026,7 +1051,7 @@ function ensureDongleCard(d) {
     c = dongleCards[d.id] = {
         cardEl: card,
         sigVal, sigFill, tlCtx: tl.getContext('2d'),
-        hist: [], recLed, recTxt, recBtn, audioBtn, info, listenBtn, roleSel, gainBtn, autoSatRow, autoSatBox, aprsIssRow, aprsIssBox, aprsLasarRow, aprsLasarBox, pauseBtn, dinput, lastD: d, lastHistTs: 0,
+        hist: [], recLed, recTxt, recBtn, audioBtn, trBtn, info, listenBtn, roleSel, gainBtn, autoSatRow, autoSatBox, aprsIssRow, aprsIssBox, aprsLasarRow, aprsLasarBox, pauseBtn, dinput, lastD: d, lastHistTs: 0,
         bandTxt, bwInput, tuneRow, nudgeRow, nudgeRow2, tuneHint, dsRow, dsBox, biasRow, biasBox, bwRow, scanRow, scanRow2, scanFrom, scanTo, scanStep, scanBtn, scanTxt,
         idLed, freqLine, secTune, secMode, secBw, secScan, modeRow, modeSel, modeHint,
     };
@@ -1159,6 +1184,10 @@ function updateDongleCard(d) {
     } else if (c._audioRecWait && Date.now() > c._audioRecWait) {
         c._audioRecWait = 0;    // file never appeared (write failed?)
     }
+    // Transcribe button mirrors the flag (captions render in the panel)
+    const trOn = !!d.transcribing;
+    const trTxt = trOn ? '\uD83D\uDCDD On' : '\uD83D\uDCDD Transcribe';
+    if (c.trBtn._last !== trTxt) { c.trBtn._last = trTxt; c.trBtn.textContent = trTxt; }
     // Raw recording finished → wait for the zip, then download
     // it automatically (the server builds it a few seconds
     // after the stop; the wait also covers the retune and

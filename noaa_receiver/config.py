@@ -159,6 +159,25 @@ MANUAL_REC_MAX_SECS = 120
 # ~170 MB — sized so a forgotten recording cannot fill the disk.
 AUDIO_REC_MAX_SECS = 1800
 
+# ---- Live transcription (dashboard "Transcribe" toggle) ----
+# Backend: Mistral realtime transcription API by default (WSS + Bearer
+# key, input_audio.append chunks, transcript events back). A self-hosted
+# Voxtral service later = just point TRANSCRIBER_URL at it (same
+# protocol). DISABLED unless MISTRAL_API_KEY is set — env only, never
+# committed. Audio tap runs in the MASTER process (push_live_audio hook).
+TRANSCRIBER_URL = os.environ.get("TRANSCRIBER_URL") or \
+    "wss://api.mistral.ai/v1/audio/transcriptions/realtime"
+TRANSCRIBER_MODEL = os.environ.get("TRANSCRIBER_MODEL") or \
+    "voxtral-mini-transcribe-realtime-3"
+MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY") or ""
+TRANSCRIBE_INPUT_RATE = 16000     # backend expects 16 kHz s16 mono PCM
+TRANSCRIBE_CHUNK_MS = 100         # realtime API wants ~100 ms chunks
+# Silence gate: int16 RMS below this is not sent (saves API minutes on
+# static; 0 disables the gate). Voice peaks are typically in the
+# thousands, quiet carrier static in the low hundreds.
+TRANSCRIBE_GATE_RMS = int(os.environ.get("TRANSCRIBE_GATE_RMS") or 250)
+TRANSCRIBE_LANGUAGE = os.environ.get("TRANSCRIBE_LANGUAGE") or ""  # '' = auto
+
 # ISS only transmits SSTV during ARISS events; outside events its passes would
 # be recorded as empty WAVs (~350 MB/day). Set False to track ISS in the pass
 # list without recording it.

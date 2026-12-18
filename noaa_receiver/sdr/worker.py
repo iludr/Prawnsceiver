@@ -186,6 +186,13 @@ def main():
                                 state.manual_audio_recording[did] = time.time()
                             else:
                                 state.manual_audio_recording.pop(did, None)
+                        if 'transcribing' in msg:
+                            # flag only — the backend session lives in the
+                            # master; this force-demods in the worker
+                            if msg['transcribing']:
+                                state.transcribing[did] = time.time()
+                            else:
+                                state.transcribing.pop(did, None)
                     if msg.get('paused') and not was_paused:
                         # Pause landed while a capture thread is streaming:
                         # the master cannot reach this process's rtl_tcp

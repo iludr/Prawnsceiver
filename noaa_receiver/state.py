@@ -59,6 +59,11 @@ def push_live_audio(entry, pcm):
             audio_rec_feed(entry.get('id'), pcm)
         except Exception:
             pass
+        if transcribe_hook is not None:
+            try:
+                transcribe_hook(entry.get('id'), pcm)
+            except Exception:
+                pass
     ring = entry['la']
     with ring['cond']:
         ring['data'].append(pcm)
@@ -184,6 +189,46 @@ audio_rec_files = {}
 # audio_rec_stop, exposed via dongles.json so the dashboard auto-downloads
 # the file as soon as a recording ends (same pattern as manual_zip).
 audio_rec_done = {}
+# ---- Live transcription (dashboard "Transcribe" toggle) ----
+# Flag per dongle (did -> start ts), pushed to workers via the cfg frame
+# so live_audio_demod force-demods with no listeners (dedicated roles).
+# The audio tap and the backend sessions run in the MASTER only:
+# transcribe_hook (did, pcm) is set by transcribe.py on import there,
+# transcribe_control (did, on) starts/stops backend sessions. Both are
+# None inside worker processes.
+transcribing = {}
+transcribe_tuned = {}     # did -> tuned_hz when the session started (retune stop)
+transcribe_hook = None
+transcribe_control = None
+transcript_buffer = deque(maxlen=300)   # {time, did, text, final} lines
+transcript_lock = threading.Lock()
+
+def transcribe_set(did, on):
+    """Set/clear a dongle's transcription flag and start/stop the backend
+    session. Safe in any process: inside a worker transcribe_control is
+    None, so only the local flag copy changes (it gates demod there); the
+    master's session is stopped via its own retune/worker-gone paths."""
+    with status_lock:
+        if on:
+            transcribing[did] = time.time()
+        else:
+            transcribing.pop(did, None)
+            transcribe_tuned.pop(did, None)
+    if transcribe_control is not None:
+        try:
+            transcribe_control(did, on)
+        except Exception:
+            pass
+
+def transcript_push(did, text, final=False):
+    """Append one transcript line to the ring the WS 'transcript' topic
+    and the dashboard panel read."""
+    if not text:
+        return
+    line = {"time": datetime.now().strftime("%H:%M:%S"), "did": did,
+            "text": text, "final": bool(final)}
+    with transcript_lock:
+        transcript_buffer.append(line)
 # Two satellite tracking modes (2026-10-25: they replace the single
 # auto-tracking mode). Every dongle carries a sat_mode ('meteor' or 'iss')
 # and follows ONLY the passes of that satellite family: the scheduler runs

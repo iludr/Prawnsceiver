@@ -5,6 +5,7 @@ import threading
 
 from .. import db
 from .. import state
+from .. import transcribe  # noqa: F401  (registers the master audio tap + session control)
 from ..config import (LAT, LON, LOGDIR, PASS_MIN_ALT, PORT, RECORD_DIR,
                      RECORD_LOCAL_DIR)
 

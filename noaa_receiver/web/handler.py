@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from .. import db
 from .. import power
 from .. import state
+from .. import transcribe
 from .. import tuner
 from ..decoding.dab import DAB_CHANNELS
 from ..config import (AUDIO_RATE, LOGDIR, LAT, LON, MANUAL_TUNE_LOCKOUT_MINS,
@@ -122,6 +123,9 @@ def _dongle_list():
                 # dashboard auto-downloads it when the flag clears
                 "audio_rec_done": (('/audio_rec/' + state.audio_rec_done[did])
                                    if did in state.audio_rec_done else None),
+                # live transcription (dashboard 📝 toggle)
+                "transcribing": did in state.transcribing,
+                "transcribe_since": state.transcribing.get(did),
                 "wav": os.path.basename(e["wav_path"]) if e["wav_path"] else None,
                 "correction_hz": e.get("correction", 0),
                 "correction_src": e.get("correction_src", "none"),
@@ -277,6 +281,13 @@ def _console_lines():
         return list(state.console_buffer)
 
 
+def _transcript_lines():
+    """Transcript ring for the WS 'transcript' topic (live transcription).
+    Bounded to the newest 80 lines so the 1 s push stays small."""
+    with state.transcript_lock:
+        return list(state.transcript_buffer)[-80:]
+
+
 def _aislog_count(param):
     """Row count requested for the WS 'aislog' topic ('aislog=200')."""
     try:
@@ -300,6 +311,7 @@ _WS_TOPICS = {
     'power':        (15.0, lambda p: _power_data()),
     'recordings':   (10.0, lambda p: get_recordings()),
     'console':      (2.0,  lambda p: _console_lines()),
+    'transcript':   (1.0,  lambda p: _transcript_lines()),
     'aislog':       (10.0, lambda p: ais.ais_log(_aislog_count(p))),
     'ais_ships':    (30.0, lambda p: ais.ships_registry()),
     'orbcommlog':   (10.0, lambda p: orbcomm.orbcomm_log(_aislog_count(p))),
@@ -784,6 +796,10 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
         elif self.path == '/console.json':
             lines = _console_lines()
             self._send_json(lines, code=200)
+        elif self.path == '/transcript.json':
+            # polling fallback + initial load for the dashboard 📝 panel
+            # (the WS 'transcript' topic pushes the same payload live)
+            self._send_json(_transcript_lines(), code=200)
         elif self.path == '/console' or self.path == '/console.html':
             self.send_response(200)
             self.send_header('Content-type', 'text/html; charset=utf-8')
@@ -1512,6 +1528,28 @@ class NOAAHandler(http.server.SimpleHTTPRequestHandler):
             state.log_console(f"🎙 Audio recording {'stop' if stop else 'start'} "
                               f"requested (dongle {dev})")
             self._send_json({'success': True, 'manual_audio_recording': not stop}, code=200)
+        elif self.path.split('?')[0] == '/transcribe':
+            # Live transcription toggle (dashboard 📝 button):
+            # /transcribe?d=<id> streams this dongle's demodulated audio
+            # to the transcription backend (Mistral realtime API by
+            # default; TRANSCRIBER_URL points elsewhere for self-hosted);
+            # &stop=1 stops. Works in every role — the flag is pushed to
+            # the worker so demod runs even with no listeners. Transcript
+            # lines reach the dashboard via the WS 'transcript' topic.
+            query = self._query()
+            dev = (query.get('d') or [''])[0]
+            if state.sdrs.get(dev) is None:
+                self._send_json({'success': False, 'error': 'Unknown dongle'}, code=404)
+                return
+            stop = (query.get('stop') or [''])[0].strip().lower() in ('1', 'true', 'on', 'yes')
+            if not stop and not transcribe.configured():
+                self._send_json({'success': False,
+                                 'error': 'Transcription backend not configured — set MISTRAL_API_KEY in the service environment'},
+                                code=400)
+                return
+            state.transcribe_set(dev, not stop)
+            state.log_console(f"📝 Transcription {'stop' if stop else 'start'} requested (dongle {dev})")
+            self._send_json({'success': True, 'transcribing': not stop}, code=200)
         elif self.path.split('?')[0] == '/adsb_dongle':
             # Switch one dongle between satellite tracking and the
             # ADS-B role: /adsb_dongle?d=<id>&on=1 parks it on

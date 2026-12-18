@@ -105,11 +105,12 @@ def live_audio_demod(entry, did, c, freq_now, dst, only_if_listeners=False):
     listening on /audio/ (the dedicated roles demodulate ONLY for live
     listening, so the CPU is spent only while someone listens; the
     satellite thread always demodulates — the pass WAV needs it).
-    Audio recording (state.manual_audio_recording) also forces
-    demodulation even with no listeners."""
+    Audio recording (state.manual_audio_recording) and live transcription
+    (state.transcribing) also force demodulation even with no listeners."""
     with state.status_lock:
-        audio_rec_active = did in state.manual_audio_recording
-    if only_if_listeners and not entry['la'].get('listeners') and not audio_rec_active:
+        force_demod = (did in state.manual_audio_recording
+                       or did in state.transcribing)
+    if only_if_listeners and not entry['la'].get('listeners') and not force_demod:
         return b''
     with state.status_lock:
         mode = state.manual_dongle_mode.get(did)
@@ -1568,6 +1569,7 @@ def _worker_cfg(did):
         with state.status_lock:
             cfg['manual_recording'] = did in state.manual_recording
             cfg['manual_audio_recording'] = did in state.manual_audio_recording
+            cfg['transcribing'] = did in state.transcribing
         return cfg
 
 
@@ -1674,6 +1676,14 @@ def _worker_reader(did, conn):
                             elif msg['tuned_hz'] != rec['tuned_hz']:
                                 state.audio_rec_stop(did)
                                 _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
+                        # same retune rule for live transcription
+                        t_tuned = state.transcribe_tuned.get(did)
+                        if did in state.transcribing and msg.get('tuned_hz'):
+                            if not t_tuned:
+                                state.transcribe_tuned[did] = msg['tuned_hz']
+                            elif msg['tuned_hz'] != t_tuned:
+                                state.transcribe_set(did, False)
+                                _push_worker(did, _worker_cfg(did) or {"cmd": "cfg"})
                         if 'manual_recording' in msg:
                             # the worker owns the capture loop, so it also
                             # clears the flag on stop/cap/retune — mirror
@@ -1745,6 +1755,7 @@ def _worker_reader(did, conn):
     # the worker owned the capture loop — no more PCM will arrive, so
     # close the master's audio recording WAV for this dongle (if any)
     state.audio_rec_stop(did)
+    state.transcribe_set(did, False)
     with _workers_lock:
         w = _workers.pop(did, None)
     if w:
@@ -2566,6 +2577,7 @@ def sdr_capture_thread(did):
                             finalize_manual_rec()
                             # same rule for the demodulated-audio WAV
                             state.audio_rec_stop(did)
+                            state.transcribe_set(did, False)
                         if entry.get('usb_idx') is not None and not direct:
                             # rtl_sdr cannot retune live: break to the
                             # reconnect loop, which respawns it on the
@@ -2658,6 +2670,7 @@ def sdr_capture_thread(did):
         close_wav()
         finalize_manual_rec()
         state.audio_rec_stop(did)
+        state.transcribe_set(did, False)
         if entry.get('closed') or entry.get('ais') or entry.get('orbcomm') \
                 or entry.get('aprs') or entry.get('pocsag') or entry.get('adsb') \
                 or entry.get('ism') or entry.get('acars') or entry.get('dab') \

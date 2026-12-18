@@ -1007,7 +1007,7 @@ function connectWaterfallWS() {
                 // halves with the rate and the default 5 s time
                 // range still fills at 2 px/row
                 ws.send('rate=' + wfWsRate());
-                ws.send('sub=dongles,status,passes,track,ais,orbcomm,aprs,power,recordings');
+                ws.send('sub=dongles,status,passes,track,ais,orbcomm,aprs,power,recordings,transcript');
             } catch (e) {}
         };
         ws.onmessage = ev => {

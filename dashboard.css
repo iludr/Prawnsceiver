@@ -2518,3 +2518,34 @@ body.dashboard-page #header .info {
         transition-duration: 0.01ms !important;
     }
 }
+
+/* ---- live transcription panel (📝 Voxtral) ---- */
+.transcript-lines {
+    max-height: 260px;
+    overflow-y: auto;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.55;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.transcript-line {
+    display: flex;
+    gap: 8px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--surface-soft);
+}
+.transcript-line .tr-time { color: var(--faint); flex-shrink: 0; }
+.transcript-line .tr-did {
+    color: var(--blue);
+    flex-shrink: 0;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.transcript-line .tr-text { color: var(--text); word-break: break-word; }
+.transcript-line.partial .tr-text { color: var(--muted); font-style: italic; }
+.recording-row { flex-wrap: wrap; }

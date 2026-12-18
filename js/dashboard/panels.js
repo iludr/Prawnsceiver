@@ -367,6 +367,40 @@ connectWaterfallWS();
 // WebSocket JSON topics: while the socket is live these replace
 // EVERY periodic fetch — the intervals below only run as the
 // HTTP fallback (same data, same cadences as the pushes)
+// ---------- live transcription (📝 Voxtral) ----------
+function applyTranscript(lines) {
+    const box = document.getElementById('transcript-lines');
+    if (!box) return;
+    const empty = document.getElementById('transcript-empty');
+    if (empty) empty.hidden = lines.length > 0;
+    const last = lines.length ? lines[lines.length - 1] : null;
+    const sig = lines.length + '|' + (last ? last.time + last.text : '');
+    if (box._sig === sig) return;                 // ring unchanged
+    box._sig = sig;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.querySelectorAll('.transcript-line').forEach(n => n.remove());
+    // NOTE: lines are raw backend events; if the API turns out to send
+    // word deltas instead of cumulative text, merge partials per dongle
+    // here (adjust after the first live test with a real API key).
+    for (const l of lines.slice(-80)) {
+        const div = document.createElement('div');
+        div.className = 'transcript-line' + (l.final ? '' : ' partial');
+        const t = document.createElement('span');
+        t.className = 'tr-time'; t.textContent = l.time || '';
+        const d = document.createElement('span');
+        d.className = 'tr-did'; d.textContent = l.did || '';
+        d.title = l.did || '';
+        const x = document.createElement('span');
+        x.className = 'tr-text'; x.textContent = l.text || '';
+        div.appendChild(t); div.appendChild(d); div.appendChild(x);
+        box.appendChild(div);
+    }
+    if (atBottom) box.scrollTop = box.scrollHeight;
+}
+async function fetchTranscript() {
+    try { applyTranscript(await (await fetch('/transcript.json')).json()); } catch (e) {}
+}
+
 Object.assign(WS_TOPICS, {
     dongles: applyDongles,
     status: applyStatus,
@@ -377,6 +411,7 @@ Object.assign(WS_TOPICS, {
     aprs: applyAprs,
     power: applyPower,
     recordings: applyRecordings,
+    transcript: applyTranscript,
 });
 setInterval(() => { if (!wfWsLive()) fetchWaterfall(); }, 1000);
 setInterval(() => { if (!wfWsLive()) fetchWaterfallRows(); }, 200);
@@ -388,6 +423,7 @@ setInterval(() => { if (!wfWsLive()) fetchAIS(); }, 10000);
 setInterval(() => { if (!wfWsLive()) fetchOrbcomm(); }, 10000);
 setInterval(() => { if (!wfWsLive()) fetchAprs(); }, 10000);
 setInterval(() => { if (!wfWsLive()) fetchPower(); }, 15000); fetchPower();
+setInterval(() => { if (!wfWsLive()) fetchTranscript(); }, 2000); fetchTranscript();
 setInterval(updateUptime, 1000);
 setInterval(liveImgTick, 250);
 document.getElementById('tune-freq').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); tuneManual(); } });
